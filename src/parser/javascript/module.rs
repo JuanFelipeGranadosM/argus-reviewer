@@ -12,7 +12,7 @@ pub(super) fn import(p: &mut Parser) {
         p.bump();
     }
     if p.at(Ident) && p.nth(1) == Eq {
-        p.bump();
+        single_specifier(p);
         p.bump();
         expr::assignment(p);
         semi(p);
@@ -20,12 +20,14 @@ pub(super) fn import(p: &mut Parser) {
         return;
     }
     if p.at(Ident) && !(p.at_word("from") && p.nth(1) == String) {
-        p.bump();
+        single_specifier(p);
         p.eat(Comma);
     }
     if p.at(Star) {
+        let namespace = p.start();
         p.bump();
         as_name(p);
+        namespace.complete(p, ImportSpecifier);
     } else if p.at(LBrace) {
         specifiers(p);
     }
@@ -36,6 +38,13 @@ pub(super) fn import(p: &mut Parser) {
     attributes(p);
     semi(p);
     m.complete(p, ImportDecl);
+}
+
+/// El nombre de la importación por defecto (`import X from`) o de `import X = require(...)`.
+fn single_specifier(p: &mut Parser) {
+    let m = p.start();
+    p.bump();
+    m.complete(p, ImportSpecifier);
 }
 
 /// `type` de `import type X` / `export type { X }`: modifica si lo sigue lo importado.

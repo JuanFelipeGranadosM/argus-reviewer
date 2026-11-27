@@ -11,6 +11,7 @@ use crate::arena::Language;
 use crate::config::Config;
 use crate::git::GitError;
 use crate::lexer::lex_file;
+use crate::modules::{self, ModuleIndex};
 use crate::reporters::{Diagnostic, Report};
 use crate::rules::{self, FileContext, UNREADABLE_FILE};
 
@@ -44,7 +45,9 @@ pub fn scan(root: &Path, config: &Config) -> Result<Report, ScanError> {
         return Err(ScanError::NotFound(root.to_path_buf()));
     }
     let mut report = Report::default();
-    for path in walk::collect(root, &config.general.all_excludes())? {
+    let files = walk::collect(root, &config.general.all_excludes())?;
+    let mut index = ModuleIndex::new(python_files(&files));
+    for path in files {
         let Some(language) = Language::from_path(&path) else {
             continue;
         };
@@ -52,7 +55,7 @@ pub fn scan(root: &Path, config: &Config) -> Result<Report, ScanError> {
             continue;
         }
         let display = walk::display_path(root, &path);
-        match analyze(&path, &display, language, config) {
+        match analyze(&path, &display, language, config, &mut index) {
             Outcome::Analyzed(diagnostics) => {
                 report.summary.files_scanned += 1;
                 report.diagnostics.extend(diagnostics);
@@ -62,6 +65,14 @@ pub fn scan(root: &Path, config: &Config) -> Result<Report, ScanError> {
     }
     report.finalize();
     Ok(report)
+}
+
+fn python_files(files: &[PathBuf]) -> Vec<PathBuf> {
+    files
+        .iter()
+        .filter(|p| Language::from_path(p) == Some(Language::Python))
+        .cloned()
+        .collect()
 }
 
 fn language_enabled(config: &Config, language: Language) -> bool {
@@ -77,9 +88,15 @@ fn language_enabled(config: &Config, language: Language) -> bool {
         .any(|l| l.eq_ignore_ascii_case(name))
 }
 
-fn analyze(path: &Path, display: &str, language: Language, config: &Config) -> Outcome {
+fn analyze(
+    path: &Path,
+    display: &str,
+    language: Language,
+    config: &Config,
+    index: &mut ModuleIndex,
+) -> Outcome {
     match fs::read_to_string(path) {
-        Ok(source) => analyze_source(&source, path, display, language, config),
+        Ok(source) => analyze_source(&source, path, display, language, config, index),
         Err(err) => Outcome::Analyzed(unreadable(display, &err.to_string(), config)),
     }
 }
@@ -91,6 +108,7 @@ fn analyze_source(
     display: &str,
     language: Language,
     config: &Config,
+    index: &mut ModuleIndex,
 ) -> Outcome {
     if looks_generated(source) {
         return Outcome::Generated;
@@ -99,7 +117,9 @@ fn analyze_source(
         Ok(lexed) => lexed,
         Err(err) => return Outcome::Analyzed(unreadable(display, &err.to_string(), config)),
     };
-    let ctx = FileContext::new(display, source, &lexed, language, config);
+    let semantic = modules::analyze(path, source, &lexed, language, index);
+    let ctx = FileContext::new(display, source, &lexed, language, config)
+        .with_semantic(semantic.as_ref());
     Outcome::Analyzed(rules::check(&ctx))
 }
 

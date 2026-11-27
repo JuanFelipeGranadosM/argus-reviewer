@@ -5,10 +5,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{analyze, analyze_source, baseline, language_enabled, walk, Outcome, ScanError};
+use super::{
+    analyze, analyze_source, baseline, language_enabled, python_files, walk, Outcome, ScanError,
+};
 use crate::arena::Language;
 use crate::config::Config;
 use crate::git::{Change, Repo};
+use crate::modules::ModuleIndex;
 use crate::reporters::{Diagnostic, Incremental, Report};
 
 pub fn diff(root: &Path, config: &Config, base: &str) -> Result<Report, ScanError> {
@@ -38,9 +41,11 @@ pub fn diff(root: &Path, config: &Config, base: &str) -> Result<Report, ScanErro
         .filter_map(|f| f.change.base_path.as_deref())
         .collect();
     let base_texts = repo.read_all(&base_commit, &old_paths)?;
+    let mut index = ModuleIndex::new(python_files(&walk::collect(dir, &excludes)?));
     for file in &files {
         incremental.files_changed += 1;
-        let Outcome::Analyzed(current) = analyze(&file.path, &file.display, file.language, config)
+        let Outcome::Analyzed(current) =
+            analyze(&file.path, &file.display, file.language, config, &mut index)
         else {
             report.summary.files_generated += 1;
             continue;
@@ -51,7 +56,7 @@ pub fn diff(root: &Path, config: &Config, base: &str) -> Result<Report, ScanErro
             .base_path
             .as_deref()
             .and_then(|old| base_texts.get(old));
-        let before = base_diagnostics(file, base_text, config);
+        let before = base_diagnostics(file, base_text, config, &mut index);
         let (fresh, preexisting) = baseline::split(current, &before, |d| touches(&file.change, d));
         incremental.preexisting_issues += preexisting;
         report.diagnostics.extend(fresh);
@@ -88,12 +93,18 @@ fn in_scope(repo: &Repo, scope: &Path, change: Change, excludes: &[String]) -> O
     })
 }
 
-/// Diagnósticos de la versión base del archivo, analizada con la misma ruta y configuración.
-fn base_diagnostics(file: &File, text: Option<&String>, config: &Config) -> Vec<Diagnostic> {
+/// Diagnósticos de la versión base del archivo, analizada con la misma ruta y configuración. Sus
+/// imports se comprueban contra el disco actual: lo que importa es si el cambio los rompe.
+fn base_diagnostics(
+    file: &File,
+    text: Option<&String>,
+    config: &Config,
+    index: &mut ModuleIndex,
+) -> Vec<Diagnostic> {
     let Some(text) = text else {
         return Vec::new();
     };
-    match analyze_source(text, &file.path, &file.display, file.language, config) {
+    match analyze_source(text, &file.path, &file.display, file.language, config, index) {
         Outcome::Analyzed(diagnostics) => diagnostics,
         Outcome::Generated => Vec::new(),
     }

@@ -4,10 +4,15 @@
 //! de propiedad y puede construirse en paralelo y fusionarse.
 
 mod interner;
+mod semantic;
 
 use std::path::{Path, PathBuf};
 
 pub use interner::{NameId, StringInterner};
+pub use semantic::{
+    Access, FileSemantics, ImportEdge, Imported, ImportedName, Reference, ScopeData, ScopeKind,
+    SymbolData, SymbolFlags, SymbolKind,
+};
 
 macro_rules! define_ids {
     ($($name:ident),* $(,)?) => {
@@ -51,11 +56,17 @@ pub struct FileRecord {
     pub text: String,
 }
 
-/// Raíz del modelo semántico. Las tablas de ámbitos, símbolos, tipos y grafos se añaden en sus fases.
+/// Raíz del modelo semántico. Las tablas de tipos y grafos se añaden en sus fases.
 #[derive(Debug, Default)]
 pub struct ProjectArena {
     pub files: Vec<FileRecord>,
     pub names: StringInterner,
+    pub scopes: Vec<ScopeData>,
+    pub symbols: Vec<SymbolData>,
+    pub references: Vec<Reference>,
+    pub imports: Vec<ImportEdge>,
+    bindings: semantic::Bindings,
+    file_semantics: Vec<FileSemantics>,
 }
 
 impl ProjectArena {

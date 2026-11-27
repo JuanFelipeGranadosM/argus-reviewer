@@ -14,6 +14,10 @@ const PER_FILE_RULES: &[&str] = &[
     "ARGUS-SOUP-001",
     "ARGUS-TYPE-002",
     "ARGUS-TYPE-003",
+    "ARGUS-DEAD-001",
+    "ARGUS-DEAD-002",
+    "ARGUS-IMPORT-001",
+    "ARGUS-IMPORT-002",
 ];
 
 /// Separa `current` en problemas nuevos (o empeorados) y cuenta los que ya existían en `base`.

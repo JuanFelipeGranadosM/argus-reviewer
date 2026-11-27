@@ -201,3 +201,78 @@ Las reglas siguen leyendo el esqueleto (D13). Pasan al CST en la Fase 2, cuando 
 | Stdlib de CPython 3.14 | 3554 | 52 MB | 1: `olefile2.py`, que es Python 2 |
 | GO-Asset sin `node_modules` | 689 | 21 MB | 0 |
 | `node_modules` de GO-Asset | 26398 | 323 MB | 2: `syntax-error*.mjs` de pino y thread-stream, inválidos a propósito |
+
+## D18 — Binder sobre el CST y reglas de código muerto e imports rotos (Fase 2)
+El binder (`src/binder/`) recorre el CST y llena la arena semántica (`src/arena/semantic.rs`). Guarda
+ámbitos, símbolos, referencias de lectura y escritura, e imports. Todo va con índices `u32`, y cada archivo
+ocupa tramos contiguos de cada tabla.
+
+- **Dos tiempos.** El recorrido solo anota declaraciones y usos. Al terminar se crean los símbolos y se
+  resuelven los usos, así que el orden del texto no importa: el hoisting de `var` y `function` sale gratis,
+  igual que el de un global de Python definido más abajo.
+- **Python.** Aplica LEGB: toda escritura liga el nombre en su ámbito, salvo con `global` o `nonlocal`. Los
+  ámbitos de clase no se ven desde lo que anidan, y los parámetros de tipo de PEP 695 tienen su propio ámbito.
+  El morsa (`:=`) liga fuera de la comprensión. Los nombres de `__all__` cuentan como uso, y `del x` también,
+  como en pyflakes. Los f-strings son un solo token, así que el binder busca los nombres en sus campos
+  `{expr}`.
+- **JS/TS.** `let`, `const` y `class` son de bloque; `var` y `function` se izan. La desestructuración, ES
+  modules, `require()` e `import()` con ruta literal están cubiertos. En los tipos, todo identificador que no
+  va tras un `.` cuenta como lectura: sobreaproxima, que es lo seguro para detectar código muerto.
+- **Exportaciones.** En Python, lo que exporta un archivo son todos los nombres de módulo. En JS/TS, las
+  declaraciones marcadas, las listas y `default`.
+  - Python se vuelve opaco con `__getattr__` de módulo, `import *` o `globals()`.
+  - JS/TS se vuelve opaco con `export *`, `export =`, CommonJS o un archivo sin exportaciones.
+  - Opaco significa que no se puede afirmar que falte un nombre.
+
+Resolución de imports (`src/modules/`):
+
+- **Solo los relativos.** Los paquetes instalados y los alias de `paths` dependen del entorno y no se
+  comprueban.
+- **Python.** Sigue el orden de CPython: paquete con `__init__`, `.py`, `.pyi`, extensión nativa y, por
+  último, paquete de espacio de nombres.
+- **JS/TS.** Sigue a Node, TypeScript y los bundlers: el archivo tal cual, extensiones añadidas, `.js`→`.ts`,
+  `index.*` y `package.json`. Lo que no es código (CSS, JSON, imágenes) solo tiene que existir.
+- **Imports dentro de un `try`.** No se comprueban: suelen ser opcionales a propósito.
+- **Lectura perezosa.** Las exportaciones de cada destino se leen bajo demanda, una vez por análisis. `diff`
+  comprueba la base y la versión actual contra el disco actual.
+
+Reglas, cada una con un diagnóstico por archivo y métrica = sitios:
+
+- **`ARGUS-IMPORT-001` `unresolved-import` (error).** Ruta relativa que no lleva a ningún archivo.
+- **`ARGUS-IMPORT-002` `missing-export` (error).** Nombre que el módulo no exporta. En un paquete de Python
+  también vale un submódulo, y los atributos implícitos (`__doc__`, ...) siempre existen.
+- **`ARGUS-DEAD-001` `unused-import` (aviso).** Import que nada lee.
+  - Se descartan los `__init__.py`, los `import x as x`, los dunders, los imports en el cuerpo de una
+    clase (son atributos) y los que llevan `# noqa`.
+  - También los nombres que aparecen en cadenas o comentarios (anotaciones diferidas, JSDoc) y los que
+    coinciden con un parámetro (fixtures de pytest).
+  - Un import de módulo de Python que otro archivo del proyecto importa de este se reexporta, y no se marca.
+    Ese índice inverso se construye la primera vez que hace falta.
+- **`ARGUS-DEAD-002` `unused-variable` (aviso).** Declaración local que se escribe y nunca se lee.
+  - En Python, las variables de función. En JS/TS, las variables, funciones, clases y tipos de función y
+    bloque, más los de módulo si el archivo es un módulo (un script comparte su ámbito con la página).
+  - Se descartan los desempaquetados, los destinos de `for` y `with`, los hermanos de `...resto`, los
+    nombres con `_` inicial y lo exportado o ambiental.
+
+Con errores de sintaxis, en los `.d.ts` o si el archivo usa `locals()`, `vars()`, `eval` o `exec`, las
+reglas de código muerto no emiten nada.
+
+Validación (debug, `ARGUS_SCAN_DIR=<carpeta> cargo test --test semantic_tests corpus -- --ignored --nocapture`):
+
+| Corpus | Archivos | DEAD-001 | DEAD-002 | IMPORT-001/002 |
+|---|---|---|---|---|
+| Stdlib de CPython 3.14 con `site-packages` | 3544 | 127 | 116 | 0 / 1 |
+| GO-Asset sin `node_modules` | 324 | 5 | 4 | 0 / 0 |
+
+- En la stdlib, todas las muestras revisadas son reales, lo mismo que marcaría pyflakes. El IMPORT-002 es un
+  fallo de verdad: `tqdm/_utils.py` importa de `.utils` tres funciones que ya no existen.
+- En GO-Asset, los 9 avisos son correctos.
+
+Los primeros falsos positivos de la stdlib llevaron a seis descartes:
+
+- los imports en el cuerpo de una clase;
+- `del x` como uso;
+- los dunders;
+- el paquete antes que un `.pyi` homónimo;
+- el `# noqa`;
+- el índice inverso de reexportaciones.

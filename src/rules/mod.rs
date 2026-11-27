@@ -4,8 +4,10 @@
 mod accumulators;
 mod bloat;
 mod comments;
+mod dead;
 mod functions;
 mod idioms;
+mod imports;
 mod naming;
 mod safety;
 mod typing;
@@ -15,6 +17,7 @@ use crate::arena::Language;
 use crate::config::{Budgets, Config, Level};
 use crate::lexer::comments::{classify_js, classify_python, CommentKind};
 use crate::lexer::Lexed;
+use crate::modules::FileSemantic;
 use crate::reporters::{AgentAction, Diagnostic, Severity};
 use crate::structure::{self, Outline};
 use crate::syntax::{LineIndex, SyntaxKind, TextRange};
@@ -58,7 +61,28 @@ const CATALOG: &[Rule] = &[
     idioms::LAMBDA_ASSIGNMENT,
     naming::NAMING_INCONSISTENCY,
     accumulators::ACCUMULATOR_LOOP,
+    dead::UNUSED_IMPORT,
+    dead::UNUSED_VARIABLE,
+    imports::UNRESOLVED_IMPORT,
+    imports::MISSING_EXPORT,
 ];
+
+/// Nombres que se citan en el mensaje de un diagnóstico agrupado; el resto va en `agent_action.lines`.
+const NAMES_IN_MESSAGE: usize = 5;
+
+/// Los primeros nombres de `names`, entre comillas invertidas y con `…` si hay más.
+fn cite(names: &[String]) -> String {
+    let mut cited = names
+        .iter()
+        .take(NAMES_IN_MESSAGE)
+        .map(|n| format!("`{n}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.len() > NAMES_IN_MESSAGE {
+        cited.push_str(", …");
+    }
+    cited
+}
 
 pub fn is_known(id: &str) -> bool {
     CATALOG.iter().any(|rule| rule.id == id)
@@ -122,6 +146,8 @@ pub struct FileContext<'a> {
     pub outline: Outline,
     pub budgets: &'a Budgets,
     pub config: &'a Config,
+    /// Arena ligada e imports comprobados; `None` si no se pudo construir.
+    pub semantic: Option<&'a FileSemantic>,
 }
 
 impl<'a> FileContext<'a> {
@@ -165,7 +191,13 @@ impl<'a> FileContext<'a> {
             outline: structure::outline(source, lexed, language),
             budgets: &config.budgets,
             config,
+            semantic: None,
         }
+    }
+
+    pub fn with_semantic(mut self, semantic: Option<&'a FileSemantic>) -> Self {
+        self.semantic = semantic;
+        self
     }
 
     /// Líneas (primera y última) que ocupa un rango.
@@ -197,6 +229,32 @@ impl<'a> FileContext<'a> {
     }
 }
 
+/// Un diagnóstico por archivo que enumera `found` (línea y nombre): `(one, many)` es el sustantivo en
+/// singular y plural, y la métrica es el número de sitios.
+fn grouped(
+    ctx: &FileContext,
+    rule: &Rule,
+    mut found: Vec<(u32, String)>,
+    (one, many): (&str, &str),
+    action: AgentAction,
+    out: &mut Vec<Diagnostic>,
+) {
+    found.sort();
+    found.dedup();
+    let mut lines: Vec<u32> = found.iter().map(|(line, _)| *line).collect();
+    lines.dedup();
+    let (Some(&first), Some(&last)) = (lines.first(), lines.last()) else {
+        return;
+    };
+    let names: Vec<String> = found.into_iter().map(|(_, name)| name).collect();
+    let noun = if names.len() == 1 { one } else { many };
+    let message = format!("{} {noun}: {}.", names.len(), cite(&names));
+    let count = u32::try_from(names.len()).unwrap_or(u32::MAX);
+    let action = Some(action.with_lines(lines));
+    let diagnostic = rule.diagnostic(ctx.file, (first, last), message, action);
+    out.push(diagnostic.with_metric(count));
+}
+
 pub fn check(ctx: &FileContext) -> Vec<Diagnostic> {
     let mut out = syntax_errors(ctx);
     bloat::check(ctx, &mut out);
@@ -208,6 +266,8 @@ pub fn check(ctx: &FileContext) -> Vec<Diagnostic> {
     idioms::check(ctx, &mut out);
     naming::check(ctx, &mut out);
     accumulators::check(ctx, &mut out);
+    dead::check(ctx, &mut out);
+    imports::check(ctx, &mut out);
     apply_levels(ctx.config, &mut out);
     out
 }

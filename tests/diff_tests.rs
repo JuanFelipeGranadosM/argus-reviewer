@@ -10,9 +10,9 @@ const LONG_LINES: usize = 70;
 
 fn long_function(extra: &str) -> String {
     let body: String = (0..LONG_LINES)
-        .map(|i| format!("  const v{i} = {i};\n"))
+        .map(|i| format!("  total += {i};\n"))
         .collect();
-    format!("function larga() {{\n  const v = 0;\n{extra}{body}}}\n")
+    format!("export function larga() {{\n  let total = 0;\n{extra}{body}  return total;\n}}\n")
 }
 
 const GUARD: &str = "export function guarda() {\n  try { a(); } catch {}\n}\n";
@@ -65,8 +65,8 @@ fn repo(name: &str) -> PathBuf {
 /// un archivo con `eval`. También aparecen archivos que no deben auditarse.
 fn agent_edits(root: &Path) {
     let app = format!(
-        "import x from 'y';\n{}{GUARD}export function otra() {{\n  try {{ b(); }} catch {{}}\n}}\n",
-        long_function("  const extra = 1;\n")
+        "import 'y';\n{}{GUARD}export function otra() {{\n  try {{ b(); }} catch {{}}\n}}\n",
+        long_function("  total += 1;\n")
     );
     write(root, "src/app.ts", &app);
     write(
@@ -123,7 +123,7 @@ fn only_new_or_worse_problems_are_listed() {
         found(&json),
         owned(&[
             ("src/app.ts", "ARGUS-BLOAT-002", 2),
-            ("src/app.ts", "ARGUS-SEC-001", 80),
+            ("src/app.ts", "ARGUS-SEC-001", 81),
             ("src/nuevo.ts", "ARGUS-SEC-002", 1),
         ])
     );

@@ -8,7 +8,7 @@ Especificación: [`docs/Argus-Reviewer-Arquitectura-y-Plan-Agente.docx`](docs/Ar
 
 ## Estado
 
-Fase 1 en curso. Lo que funciona hoy:
+Fase 1 terminada; Fase 2 (binder y ámbitos) en curso. Lo que funciona hoy:
 
 - Lexer de Python sin pérdida, validado con round-trip byte a byte y contra `tokenize` de CPython sobre la stdlib.
 - Lexer de JavaScript/TypeScript/JSX sin pérdida, validado con round-trip y contra el parser de TypeScript
@@ -24,6 +24,9 @@ Fase 1 en curso. Lo que funciona hoy:
 - Tres niveles de reglas (contrato, aviso, sugerencia) ajustables por proyecto con `[rules]` y `[style]` (D15).
 - Sugerencias con la solución escrita: un bucle que solo llena una colección llega con su comprensión o su
   `map`/`filter` equivalente, comprobada para que no cambie el comportamiento (D16).
+- Binder sobre el CST: ámbitos, símbolos y referencias de Python (LEGB) y de JS/TS (bloques, hoisting,
+  módulos ES y CommonJS), e imports relativos resueltos contra el disco. Con eso, reglas de imports rotos y de
+  código muerto (D18).
 
 ## Uso
 
@@ -82,6 +85,10 @@ python_function_naming = "snake_case"
 | `ARGUS-IDIOM-005` | `lambda-assignment` | sugerencia | Python: `nombre = lambda ...` en lugar de `def` (PEP 8) |
 | `ARGUS-STYLE-001` | `naming-inconsistency` | sugerencia | Función cuyo nombre no sigue la convención del archivo o la fijada en `[style]` |
 | `ARGUS-STYLE-002` | `accumulator-loop` | sugerencia | Bucle que solo llena una colección; trae escrita la comprensión o el `map`/`filter` equivalente (D16) |
+| `ARGUS-DEAD-001` | `unused-import` | aviso | Import que nada lee (no en `__init__.py`, ni reexportado por otro archivo, ni con `# noqa`) |
+| `ARGUS-DEAD-002` | `unused-variable` | aviso | Declaración local que se escribe y nunca se lee (no desempaquetados ni nombres con `_`) |
+| `ARGUS-IMPORT-001` | `unresolved-import` | error | Import relativo que no lleva a ningún archivo |
+| `ARGUS-IMPORT-002` | `missing-export` | error | Nombre importado de un módulo relativo que no lo exporta |
 | `ARGUS-IO-001` | `unreadable-file` | aviso | Archivo que no es UTF-8 o supera 4 GiB |
 
 Los IDs son estables: una regla publicada nunca cambia de ID. Los errores son contratos objetivos y bloquean;
