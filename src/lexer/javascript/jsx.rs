@@ -1,6 +1,8 @@
 //! JSX/TSX. Un `<` en posición de expresión abre una etiqueta. Dentro de la etiqueta los nombres
 //! admiten `-` (`aria-label`) y las cadenas no tienen escapes; entre etiquetas el texto es `JsxText`,
-//! así que un apóstrofo (`Don't`) no abre una cadena. Si una "etiqueta" contiene algo imposible en
+//! así que un apóstrofo (`Don't`) no abre una cadena. Tras el `=` de un atributo, un `<` abre otro
+//! elemento como valor (`<a b=<span /> />`), y tras el nombre de la etiqueta abre sus argumentos de
+//! tipo (`<Lista<Fila> />`), que se lexean como código hasta su `>`. Si una "etiqueta" contiene algo imposible en
 //! JSX (era un genérico mal detectado), se abandona el modo JSX y se sigue lexeando como código.
 
 use super::punct::{is_ident_continue, is_ident_start, is_line_terminator, is_whitespace};
@@ -9,7 +11,7 @@ use crate::lexer::LexErrorKind;
 use crate::syntax::SyntaxKind;
 
 /// En `.tsx`, `<T,>`, `<T extends U>`, `<T = U>` y `<T>(` son parámetros de tipo, no JSX.
-pub(super) fn looks_like_type_parameters(after_lt: &str) -> bool {
+pub(crate) fn looks_like_type_parameters(after_lt: &str) -> bool {
     let name_len = after_lt
         .find(|c: char| !is_ident_continue(c))
         .unwrap_or(after_lt.len());
@@ -57,6 +59,14 @@ impl JsLexer<'_> {
                 SyntaxKind::Gt
             }
             '{' => self.open(Ctx::JsxExpr, SyntaxKind::LBrace),
+            '<' if !closing && self.prev[0] == Some(SyntaxKind::Eq) => {
+                let tag = Ctx::JsxTag {
+                    closing: false,
+                    self_closing: false,
+                };
+                self.open(tag, SyntaxKind::Lt)
+            }
+            '<' if !closing && self.after_tag_name() => self.open(Ctx::JsxTypeArgs, SyntaxKind::Lt),
             '"' | '\'' => self.jsx_string(start),
             '=' | '.' | ':' => self.operator(start),
             c if is_ident_start(c) => {
@@ -88,6 +98,32 @@ impl JsLexer<'_> {
             Some(_) => {
                 self.cur.eat_while(|c| c != '<' && c != '{');
                 SyntaxKind::JsxText
+            }
+        };
+        self.push_from(kind, start);
+    }
+
+    /// Justo tras el nombre de la etiqueta (`<Lista` o `<ui.Lista`), donde un `<` abre argumentos de
+    /// tipo.
+    fn after_tag_name(&self) -> bool {
+        self.prev[0] == Some(SyntaxKind::Ident)
+            && matches!(self.prev[1], Some(SyntaxKind::Lt | SyntaxKind::Dot))
+    }
+
+    /// Dentro de los argumentos de tipo de una etiqueta, cada `>` es uno solo (`<A<B<C>>>`).
+    pub(super) fn jsx_type_arg_token(&mut self) {
+        let start = self.cur.offset();
+        let kind = match self.cur.first() {
+            None => return,
+            Some('<') => self.open(Ctx::JsxTypeArgs, SyntaxKind::Lt),
+            Some('>') => {
+                self.cur.bump();
+                self.stack.pop();
+                SyntaxKind::Gt
+            }
+            Some(_) => {
+                self.token();
+                return;
             }
         };
         self.push_from(kind, start);

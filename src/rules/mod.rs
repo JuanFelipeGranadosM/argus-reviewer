@@ -1,17 +1,27 @@
 //! Motor de reglas. Cada regla tiene un ID estable (`ARGUS-<ÁREA>-<NNN>`) que los agentes y las
 //! supresiones pueden referenciar; un ID publicado nunca se reutiliza para otra regla.
 
+mod accumulators;
 mod bloat;
 mod comments;
+mod dead;
+mod dup;
 mod functions;
+mod idioms;
+mod imports;
+mod measure;
+mod naming;
 mod safety;
+mod syntax;
 mod typing;
 mod typing_gaps;
 
 use crate::arena::Language;
-use crate::config::{Budgets, Config};
+use crate::clones::CloneIndex;
+use crate::config::{Budgets, Config, Level};
 use crate::lexer::comments::{classify_js, classify_python, CommentKind};
 use crate::lexer::Lexed;
+use crate::modules::FileSemantic;
 use crate::reporters::{AgentAction, Diagnostic, Severity};
 use crate::structure::{self, Outline};
 use crate::syntax::{LineIndex, SyntaxKind, TextRange};
@@ -34,6 +44,101 @@ pub const UNREADABLE_FILE: Rule = Rule {
     severity: Severity::Warning,
 };
 
+/// Todas las reglas publicadas: `[rules]` solo admite estos IDs.
+const CATALOG: &[Rule] = &[
+    SYNTAX_ERROR,
+    UNREADABLE_FILE,
+    bloat::FILE_TOO_LONG,
+    functions::FUNCTION_TOO_LONG,
+    functions::TOO_MANY_PARAMETERS,
+    functions::HIGH_COMPLEXITY,
+    comments::COMMENT_SOUP,
+    typing_gaps::BARE_SUPPRESSION,
+    typing::EXPLICIT_ANY,
+    typing::MISSING_ANNOTATIONS,
+    safety::EMPTY_CATCH,
+    safety::DYNAMIC_EVAL,
+    idioms::NONE_EQUALITY,
+    idioms::LOOSE_EQUALITY,
+    idioms::VAR_DECLARATION,
+    idioms::DEBUGGER_STATEMENT,
+    idioms::LAMBDA_ASSIGNMENT,
+    naming::NAMING_INCONSISTENCY,
+    accumulators::ACCUMULATOR_LOOP,
+    dead::UNUSED_IMPORT,
+    dead::UNUSED_VARIABLE,
+    imports::UNRESOLVED_IMPORT,
+    imports::MISSING_EXPORT,
+    dup::DUPLICATE_FUNCTION,
+];
+
+pub use bloat::oversized_file;
+pub use dup::project_duplicates;
+pub use functions::{function_lines, FunctionLines};
+pub use measure::CodeLines;
+
+/// Nombres que se citan en el mensaje de un diagnóstico agrupado; el resto va en `agent_action.lines`.
+const NAMES_IN_MESSAGE: usize = 5;
+
+/// Los primeros nombres de `names`, entre comillas invertidas y con `…` si hay más.
+fn cite(names: &[String]) -> String {
+    let mut cited = names
+        .iter()
+        .take(NAMES_IN_MESSAGE)
+        .map(|n| format!("`{n}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.len() > NAMES_IN_MESSAGE {
+        cited.push_str(", …");
+    }
+    cited
+}
+
+pub fn is_known(id: &str) -> bool {
+    CATALOG.iter().any(|rule| rule.id == id)
+}
+
+/// ID y nombre corto de cada regla publicada, en orden de catálogo.
+pub fn catalog() -> impl Iterator<Item = (&'static str, &'static str)> {
+    CATALOG.iter().map(|rule| (rule.id, rule.name))
+}
+
+/// IDs de todas las reglas publicadas, en orden de catálogo.
+pub fn ids() -> impl Iterator<Item = &'static str> {
+    CATALOG.iter().map(|rule| rule.id)
+}
+
+/// Nivel de `id` con `config`: el de `[rules]` o, si no lo fija, su severidad por defecto.
+pub fn effective_level(config: &Config, id: &str) -> Option<Level> {
+    if let Some(level) = config.rules.get(id) {
+        return Some(*level);
+    }
+    let rule = CATALOG.iter().find(|rule| rule.id == id)?;
+    Some(match rule.severity {
+        Severity::Error => Level::Error,
+        Severity::Warning => Level::Warning,
+        Severity::Suggestion => Level::Suggestion,
+    })
+}
+
+/// Aplica los niveles de `[rules]` y de los overrides de la ruta de cada diagnóstico: quita las
+/// reglas apagadas y cambia la severidad del resto.
+pub fn apply_levels(config: &Config, diagnostics: &mut Vec<Diagnostic>) {
+    if config.rules.is_empty() && config.overrides.is_empty() {
+        return;
+    }
+    diagnostics.retain_mut(|d| {
+        d.severity = match config.level_for(&d.file, d.id) {
+            None => return true,
+            Some(Level::Off) => return false,
+            Some(Level::Suggestion) => Severity::Suggestion,
+            Some(Level::Warning) => Severity::Warning,
+            Some(Level::Error) => Severity::Error,
+        };
+        true
+    });
+}
+
 impl Rule {
     pub fn diagnostic(
         &self,
@@ -51,6 +156,8 @@ impl Rule {
             line_end,
             message,
             agent_action,
+            metric: 0,
+            items: Vec::new(),
         }
     }
 }
@@ -70,10 +177,17 @@ pub struct FileContext<'a> {
     pub lexed: &'a Lexed,
     pub language: Language,
     pub lines: LineIndex,
+    /// Líneas de código, que miden ARGUS-BLOAT-001 y ARGUS-BLOAT-002.
+    pub code: CodeLines,
     pub comments: Vec<ClassifiedComment<'a>>,
     pub outline: Outline,
-    pub budgets: &'a Budgets,
+    /// Los de `[budgets]` con los overrides de la ruta del archivo.
+    pub budgets: Budgets,
     pub config: &'a Config,
+    /// Arena ligada e imports comprobados; `None` si no se pudo construir.
+    pub semantic: Option<&'a FileSemantic>,
+    /// Huellas del resto del proyecto para ARGUS-DUP-001; `None` si la regla se aplica aparte.
+    pub clones: Option<&'a CloneIndex>,
 }
 
 impl<'a> FileContext<'a> {
@@ -107,17 +221,31 @@ impl<'a> FileContext<'a> {
                 in_header = false;
             }
         }
+        let code = CodeLines::new(source, lexed, &lines, language);
         Self {
             file,
             source,
             lexed,
             language,
             lines,
+            code,
             comments,
             outline: structure::outline(source, lexed, language),
-            budgets: &config.budgets,
+            budgets: config.budgets_for(file),
             config,
+            semantic: None,
+            clones: None,
         }
+    }
+
+    pub fn with_clones(mut self, clones: Option<&'a CloneIndex>) -> Self {
+        self.clones = clones;
+        self
+    }
+
+    pub fn with_semantic(mut self, semantic: Option<&'a FileSemantic>) -> Self {
+        self.semantic = semantic;
+        self
     }
 
     /// Líneas (primera y última) que ocupa un rango.
@@ -149,29 +277,55 @@ impl<'a> FileContext<'a> {
     }
 }
 
+/// Un diagnóstico por archivo que enumera `found` (línea y nombre): `(one, many)` es el sustantivo en
+/// singular y plural, y la métrica es el número de sitios.
+fn grouped(
+    ctx: &FileContext,
+    rule: &Rule,
+    mut found: Vec<(u32, String)>,
+    (one, many): (&str, &str),
+    action: AgentAction,
+    out: &mut Vec<Diagnostic>,
+) {
+    found.sort();
+    found.dedup();
+    let mut lines: Vec<u32> = found.iter().map(|(line, _)| *line).collect();
+    lines.dedup();
+    let (Some(&first), Some(&last)) = (lines.first(), lines.last()) else {
+        return;
+    };
+    let names: Vec<String> = found.into_iter().map(|(_, name)| name).collect();
+    let mut distinct = names.clone();
+    distinct.sort();
+    distinct.dedup();
+    let noun = if names.len() == 1 { one } else { many };
+    let mut shown: Vec<String> = Vec::with_capacity(distinct.len());
+    for name in &names {
+        if !shown.contains(name) {
+            shown.push(name.clone());
+        }
+    }
+    let message = format!("{} {noun}: {}.", names.len(), cite(&shown));
+    let count = u32::try_from(names.len()).unwrap_or(u32::MAX);
+    let action = Some(action.with_lines(lines));
+    let diagnostic = rule.diagnostic(ctx.file, (first, last), message, action);
+    out.push(diagnostic.with_metric(count).with_items(distinct));
+}
+
 pub fn check(ctx: &FileContext) -> Vec<Diagnostic> {
-    let mut out = syntax_errors(ctx);
+    let mut out = syntax::errors(ctx);
     bloat::check(ctx, &mut out);
     comments::check(ctx, &mut out);
     typing_gaps::check(ctx, &mut out);
     functions::check(ctx, &mut out);
     typing::check(ctx, &mut out);
     safety::check(ctx, &mut out);
+    idioms::check(ctx, &mut out);
+    naming::check(ctx, &mut out);
+    accumulators::check(ctx, &mut out);
+    dead::check(ctx, &mut out);
+    imports::check(ctx, &mut out);
+    dup::check(ctx, &mut out);
+    apply_levels(ctx.config, &mut out);
     out
-}
-
-fn syntax_errors(ctx: &FileContext) -> Vec<Diagnostic> {
-    ctx.lexed
-        .errors
-        .iter()
-        .map(|error| {
-            let start = ctx.lines.line(error.range.start);
-            let end = ctx.lines.line(error.range.end.saturating_sub(1)).max(start);
-            let action = AgentAction::new(
-                "fix_syntax",
-                "Corregir el error de sintaxis; el resto del archivo se analizó con recuperación de errores.",
-            );
-            SYNTAX_ERROR.diagnostic(ctx.file, (start, end), error.kind.to_string(), Some(action))
-        })
-        .collect()
 }

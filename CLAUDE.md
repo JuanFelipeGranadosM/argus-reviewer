@@ -31,8 +31,11 @@ de análisis estático, inferencia estructural de tipos y refactorización autom
 
 ## Entorno de esta máquina (Windows)
 - Toolchain: `stable-x86_64-pc-windows-gnu` (no hay Build Tools de MSVC). `cargo` está en `%USERPROFILE%\.cargo\bin`.
-- Una directiva de Control de aplicaciones (WDAC) corporativa bloquea `rustfmt` y los binarios de test en
-  `--release` ("os error 4551"). No intentes saltarla: indícalo en el resumen y sigue con clippy y tests en debug.
+- Una directiva de Control de aplicaciones (WDAC) corporativa llegó a bloquear `rustfmt`, `argus.exe` y
+  binarios de test ("os error 4551"). Hoy `cargo fmt`, `argus.exe` y los tests en debug funcionan. Si el error
+  vuelve, no intentes saltarlo: indícalo en el resumen y sigue con clippy y tests en debug.
+- Puerta (D19): `node scripts/replay_gate.mjs target/debug/argus.exe <repo git> --commits 10` repite la
+  historia de un repositorio con `argus check` (solo lectura: `git log`, `show` y `archive`).
 - El toolchain GNU no trae ensamblador (`as.exe`), así que las crates que usan `raw-dylib` (`windows-sys`) no
   enlazan. Por eso `clap` va sin la feature `color`. Antes de añadir `ignore`, `rayon` o `blake3`, verifica
   que `cargo test` sigue enlazando; si no, hace falta MSVC Build Tools o un MinGW-w64 completo.
@@ -46,17 +49,32 @@ de análisis estático, inferencia estructural de tipos y refactorización autom
   regex, plantillas y JsxText con el parser de TypeScript. Debe dar 0 discrepancias. Hay un `typescript.js` en
   `Documents/GO-Asset/node_modules/typescript/lib` (solo lectura: GO-Asset no se modifica).
 
+- Reglas semánticas: `ARGUS_SCAN_DIR=<carpeta> cargo test --test semantic_tests corpus -- --ignored --nocapture`
+  cuenta los diagnósticos DEAD/IMPORT de una carpeta y muestra los primeros de cada regla (`ARGUS_SCAN_SHOW=N`).
+- CST: `ARGUS_CST_DIR=<carpeta> cargo test --test cst_tests corpus -- --ignored --nocapture` parsea cada
+  `.py`/`.js`/`.ts`/... de la carpeta, comprueba el round-trip y agrupa los errores de parseo (deben ser solo
+  código inválido). `ARGUS_CST_NODE_MODULES=1` entra también en `node_modules`; `ARGUS_CST_VERBOSE=1` lista
+  cada archivo con errores.
+
 ## Orden de Ejecución
 Roadmap de 6 fases de la especificación, con los ajustes de `docs/decisiones.md`.
-Fase actual: **Fase 1 (Base, ProjectArena, CST y Lexer/Parser con pruebas de round-trip)**.
-No avances a la Fase 2 hasta cumplir su criterio de aceptación.
+Fase actual: **Fase 2 (Binder y ámbitos)**. La Fase 1 cumplió su criterio (D4, D17).
 
-Hecho: lexers de Python y JS/TS (D11), esqueleto estructural (D13) y `argus scan` con reglas de presupuestos,
-tipado y seguridad. Pendiente en la Fase 1: CST red-green y parsers de Python y JS/TS con recuperación de
-errores, que sustituirán al esqueleto por dentro sin cambiar las reglas.
+Hecho: lexers de Python y JS/TS (D11), esqueleto estructural (D13), `argus scan` con reglas de presupuestos,
+tipado y seguridad, `argus diff` incremental frente a git (D14) y niveles contrato/aviso/sugerencia
+ajustables por proyecto (D15), CST en arena y parsers de Python y JS/TS con recuperación de errores (D17).
+Con eso se cumple el criterio de D4. En la Fase 2: binder sobre el CST, resolución de imports relativos y
+reglas de imports rotos y código muerto (D18). Puerta previa a la escritura (`argus check`), índice de
+clones exactos con `ARGUS-DUP-001` y mapa `argus contexto` (D19). Las reglas anteriores aún leen el esqueleto: pasan al CST sin
+cambiar su salida.
 
 ## Contrato de `argus scan`
 - El JSON de `--format agent` (`src/reporters/mod.rs`) es público: solo se añaden campos. Los IDs de regla
   (`ARGUS-<ÁREA>-<NNN>`) nunca se reutilizan. La salida debe ser determinista (lo cubre `tests/scan_tests.rs`).
+- `argus diff` empareja con la base por `Diagnostic::metric` (`src/scan/baseline.rs`): una regla nueva que
+  mida una magnitud debe fijarla con `.with_metric(..)` para que empeorar un problema previo se informe.
+- Una regla nueva se registra en `CATALOG` (`src/rules/mod.rs`) para que `[rules]` la acepte. Si es de estilo
+  y hay varias escuelas válidas, es `Severity::Suggestion` y pide la convención del propio código (D15).
+  Si puede, trae la sustitución escrita en `agent_action.instruction` y solo se emite cuando es segura (D16).
 - Antes de dar por buena una regla nueva, pásala por la stdlib de CPython (`argus scan <Lib> --format agent`) y
   revisa los falsos positivos: es código escrito por personas y no debería marcarse en masa (ver D9).

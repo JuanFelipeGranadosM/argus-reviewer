@@ -50,7 +50,30 @@ fn explicit_any(ctx: &FileContext, out: &mut Vec<Diagnostic>) {
         "Sustituir cada `any` por el tipo concreto, por `unknown` con una validación o por un genérico.",
     )
     .with_lines(lines);
-    out.push(EXPLICIT_ANY.diagnostic(ctx.file, (first, last), message, Some(action)));
+    let mut items: Vec<String> = ctx
+        .outline
+        .explicit_any
+        .iter()
+        .map(|range| owner(ctx.source, range.start as usize))
+        .collect();
+    items.sort();
+    items.dedup();
+    let diagnostic = EXPLICIT_ANY.diagnostic(ctx.file, (first, last), message, Some(action));
+    let count = u32::try_from(uses).unwrap_or(u32::MAX);
+    out.push(diagnostic.with_metric(count).with_items(items));
+}
+
+/// El nombre que precede a un `any` en `at` (`x` en `x: any`, `Array` en `Array<any>`): identifica el
+/// sitio sin depender de la línea, para que quitar un `any` y poner otro en otro sitio sea nuevo.
+fn owner(source: &str, at: usize) -> String {
+    let before = source.get(..at).unwrap_or_default();
+    let trimmed = before.trim_end_matches(|c: char| c.is_whitespace() || ":?<,|&[(".contains(c));
+    let name: String = trimmed
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+        .collect();
+    name.chars().rev().collect()
 }
 
 fn missing_annotations(ctx: &FileContext, out: &mut Vec<Diagnostic>) {
@@ -77,6 +100,9 @@ fn missing_annotations(ctx: &FileContext, out: &mut Vec<Diagnostic>) {
         return;
     };
     let count = names.len();
+    let mut items = names.clone();
+    items.sort();
+    items.dedup();
     let mut cited = names
         .into_iter()
         .take(NAMES_IN_MESSAGE)
@@ -96,7 +122,12 @@ fn missing_annotations(ctx: &FileContext, out: &mut Vec<Diagnostic>) {
         "Anotar todos los parámetros y el tipo de retorno de las funciones indicadas (`-> None` si no devuelven nada).",
     )
     .with_lines(lines);
-    out.push(MISSING_ANNOTATIONS.diagnostic(ctx.file, (first, last), message, Some(action)));
+    let diagnostic = MISSING_ANNOTATIONS.diagnostic(ctx.file, (first, last), message, Some(action));
+    out.push(
+        diagnostic
+            .with_metric(u32::try_from(count).unwrap_or(u32::MAX))
+            .with_items(items),
+    );
 }
 
 /// Frontera pública: sin `_` inicial (los dunder sí cuentan) y sin las pruebas `test*`, que no

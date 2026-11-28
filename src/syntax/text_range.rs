@@ -24,6 +24,10 @@ impl TextRange {
         self.end <= self.start
     }
 
+    pub const fn contains_range(self, other: Self) -> bool {
+        self.start <= other.start && other.end <= self.end
+    }
+
     /// Texto del rango; cadena vacía si el rango no cae en límites de carácter de `text`.
     pub fn slice(self, text: &str) -> &str {
         text.get(self.start as usize..self.end as usize)

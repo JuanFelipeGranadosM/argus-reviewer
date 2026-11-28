@@ -3,6 +3,7 @@
 use super::{FileContext, Rule};
 use crate::arena::Language;
 use crate::reporters::{AgentAction, Diagnostic, Severity};
+use crate::syntax::TextRange;
 
 pub(super) const EMPTY_CATCH: Rule = Rule {
     id: "ARGUS-SEC-001",
@@ -40,7 +41,8 @@ fn empty_catches(ctx: &FileContext, out: &mut Vec<Diagnostic>) {
             "Registrar o propagar el error. Si ignorarlo es intencional, capturar solo el caso esperado y dejar un comentario con el motivo.",
         );
         let lines = ctx.line_span(catch.span);
-        out.push(EMPTY_CATCH.diagnostic(ctx.file, lines, message.to_owned(), Some(action)));
+        let diagnostic = EMPTY_CATCH.diagnostic(ctx.file, lines, message.to_owned(), Some(action));
+        out.push(diagnostic.with_items(vec![owner(ctx, catch.span)]));
     }
 }
 
@@ -56,6 +58,30 @@ fn dynamic_evals(ctx: &FileContext, out: &mut Vec<Diagnostic>) {
         );
         let lines = ctx.line_span(*range);
         let message = format!("`{call}(...)` ejecuta texto como código.");
-        out.push(DYNAMIC_EVAL.diagnostic(ctx.file, lines, message, Some(action)));
+        let diagnostic = DYNAMIC_EVAL.diagnostic(ctx.file, lines, message, Some(action));
+        out.push(diagnostic.with_items(vec![owner(ctx, *range)]));
     }
+}
+
+/// Marcas de [`owner`] que no son el nombre de una función: empiezan por `<`, que ningún nombre lleva.
+const MODULE_OWNER: &str = "<módulo>";
+const ANONYMOUS_OWNER: &str = "<anónima>";
+
+/// La función más interna que contiene `range`, con su clase (`A.run`): el problema es otro si pasa a
+/// otra función, aunque el mensaje sea el mismo.
+fn owner(ctx: &FileContext, range: TextRange) -> String {
+    let inner = ctx
+        .outline
+        .functions
+        .iter()
+        .filter(|f| f.span.start <= range.start && range.end <= f.span.end)
+        .min_by_key(|f| f.span.end.saturating_sub(f.span.start));
+    inner.map_or_else(
+        || MODULE_OWNER.to_owned(),
+        |f| {
+            ctx.outline
+                .qualified_name(f)
+                .unwrap_or_else(|| ANONYMOUS_OWNER.to_owned())
+        },
+    )
 }

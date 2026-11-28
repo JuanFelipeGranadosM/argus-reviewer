@@ -1,6 +1,7 @@
 //! Funciones y `except` de Python, delimitados por los `INDENT`/`DEDENT` del lexer.
 
 use super::sig::Sig;
+use super::{accumulators, idioms};
 use super::{Catch, Function, Outline, Param};
 use crate::syntax::SyntaxKind::*;
 
@@ -16,16 +17,24 @@ pub(super) fn outline(sig: &Sig) -> Outline {
             Some(Ident) if is_dynamic_eval(sig, i) => outline.dynamic_evals.push(sig.span(i, i)),
             _ => {}
         }
+        outline.idioms.extend(idioms::python(sig, i));
+        outline
+            .accumulators
+            .extend(accumulators::python::find(sig, i));
     }
     outline
 }
 
-/// `if`, `elif`, bucles, `except`, `and` y `or` (incluidos los de comprensiones y ternarios).
+/// `if`, `elif`, bucles, `except`, `and` y `or` (incluidos los de comprensiones y ternarios). Un
+/// `or` con un literal de respaldo al final (`nombre or ''`) es un valor por defecto y no cuenta.
 pub(super) fn is_decision(sig: &Sig, i: usize) -> bool {
-    matches!(
-        sig.kind(i),
-        Some(KwIf | KwElif | KwFor | KwWhile | KwExcept | KwAnd | KwOr)
-    )
+    match sig.kind(i) {
+        Some(KwIf | KwElif | KwFor | KwWhile | KwExcept | KwAnd) => true,
+        Some(KwOr) => !sig.literal_fallback(i, |kind, _| {
+            matches!(kind, Int | Float | String | KwNone | KwTrue | KwFalse)
+        }),
+        _ => false,
+    }
 }
 
 fn def(sig: &Sig, i: usize) -> Option<Function> {
@@ -52,7 +61,8 @@ fn def(sig: &Sig, i: usize) -> Option<Function> {
     let has_return = sig.is(close + 1, Arrow);
     Some(
         Function::new(sig, name, (first, last))
-            .with_signature(params(sig, open, close), has_return),
+            .with_signature(params(sig, open, close), has_return)
+            .closed_at(sig, close),
     )
 }
 
@@ -98,13 +108,24 @@ fn except(sig: &Sig, i: usize) -> Option<Catch> {
     })
 }
 
+/// `eval(...)` y `exec(...)`, también desde `builtins` (`builtins.eval(s)`) o guardados en otro
+/// nombre (`g = eval`). El método `eval` de otro objeto (`model.eval()`) no lo es.
 fn is_dynamic_eval(sig: &Sig, i: usize) -> bool {
-    let call = sig.is(i + 1, LParen) && !matches!(sig.prev(i), Some(Dot | KwDef));
-    call && matches!(sig.text(i), "eval" | "exec")
+    if !matches!(sig.text(i), "eval" | "exec") || sig.prev(i) == Some(KwDef) {
+        return false;
+    }
+    let builtin = i
+        .checked_sub(2)
+        .is_some_and(|r| matches!(sig.text(r), "builtins" | "__builtins__"));
+    if sig.prev(i) == Some(Dot) && !builtin {
+        return false;
+    }
+    let alias = sig.prev(i) == Some(Eq) && !sig.is(i + 1, LParen) && !sig.is(i + 1, Dot);
+    sig.is(i + 1, LParen) || alias
 }
 
 /// El `:` que cierra una cabecera, saltando paréntesis (anotaciones, valores por defecto).
-fn header_colon(sig: &Sig, from: usize) -> Option<usize> {
+pub(super) fn header_colon(sig: &Sig, from: usize) -> Option<usize> {
     let mut j = from;
     for _ in 0..MAX_HEADER {
         match sig.kind(j)? {
@@ -119,7 +140,7 @@ fn header_colon(sig: &Sig, from: usize) -> Option<usize> {
 }
 
 /// Último token del bloque que abre el `:` de `colon`: el resto de la línea o el bloque indentado.
-fn suite_end(sig: &Sig, colon: usize) -> usize {
+pub(super) fn suite_end(sig: &Sig, colon: usize) -> usize {
     let mut j = colon + 1;
     if sig.is(j, LogicalNewline) && sig.is(j + 1, Indent) {
         let mut depth = 0u32;
