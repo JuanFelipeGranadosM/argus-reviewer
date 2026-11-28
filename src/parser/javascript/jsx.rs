@@ -96,6 +96,10 @@ fn container(p: &mut Parser) {
 }
 
 fn children(p: &mut Parser) {
+    p.nested(|_| (), children_inner);
+}
+
+fn children_inner(p: &mut Parser) {
     loop {
         match p.current() {
             JsxText => p.bump(),

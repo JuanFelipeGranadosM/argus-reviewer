@@ -3,52 +3,91 @@
 //!
 //! El módulo se identifica por el último segmento del especificador (`tipos` en `.tipos` o en
 //! `app.tipos`), sin resolver rutas: dos módulos con el mismo nombre se confunden, lo que solo evita
-//! avisos, nunca los inventa.
+//! avisos, nunca los inventa. Basta con los tokens de cada `from … import …`, sin parsear ni ligar,
+//! y los archivos se reparten entre hilos: la puerta lo paga en cada edición de un archivo de Python.
 
 use std::collections::HashSet;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::thread;
 
-use crate::arena::{FileRecord, Imported, Language, ProjectArena};
-use crate::binder::bind;
+use crate::arena::Language;
 use crate::lexer::lex_file;
-use crate::parser::parse;
+use crate::syntax::SyntaxKind::{
+    Comma, Dot, Ellipsis, EndOfFile, Ident, KwAs, KwFrom, KwImport, LParen,
+};
+use crate::syntax::Token;
 
 pub(super) type Imports = HashSet<(String, String)>;
 
+const MAX_THREADS: usize = 16;
+
 /// Pares `(módulo, nombre)` de todos los `from módulo import nombre` de `files`.
 pub(super) fn collect(files: &[PathBuf]) -> Imports {
-    let mut out = Imports::new();
-    for path in files {
-        let mut arena = ProjectArena::default();
-        if bind_path(&mut arena, path).is_none() {
-            continue;
-        }
-        for edge in &arena.imports {
-            let Some(module) = last_segment(&edge.specifier) else {
-                continue;
-            };
-            for name in &edge.names {
-                if let Imported::Named(id) = name.imported {
-                    out.insert((module.to_owned(), arena.name(id).to_owned()));
-                }
-            }
+    let threads = thread::available_parallelism()
+        .map_or(1, NonZeroUsize::get)
+        .clamp(1, MAX_THREADS);
+    let chunk = files.len().div_ceil(threads).max(1);
+    thread::scope(|scope| {
+        let handles: Vec<_> = files
+            .chunks(chunk)
+            .map(|part| scope.spawn(move || part.iter().flat_map(|p| file_imports(p)).collect()))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap_or_else(|_| Vec::new()))
+            .collect()
+    })
+}
+
+fn file_imports(path: &Path) -> Vec<(String, String)> {
+    let Ok(source) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    if !source.contains("import") {
+        return Vec::new();
+    }
+    let Ok(lexed) = lex_file(&source, Language::Python, path) else {
+        return Vec::new();
+    };
+    let tokens: Vec<Token> = lexed
+        .tokens
+        .iter()
+        .copied()
+        .filter(|t| !t.kind.is_trivia())
+        .collect();
+    let mut out = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        if token.kind == KwFrom {
+            from_import(&tokens, at + 1, &source, &mut out);
         }
     }
     out
 }
 
-fn bind_path(arena: &mut ProjectArena, path: &Path) -> Option<()> {
-    let source = std::fs::read_to_string(path).ok()?;
-    let lexed = lex_file(&source, Language::Python, path).ok()?;
-    let parsed = parse(&source, &lexed, Language::Python, path);
-    let file = arena
-        .add_file(FileRecord {
-            path: path.to_path_buf(),
-            language: Language::Python,
-            text: String::new(),
-        })
-        .ok()?;
-    bind(arena, file, &parsed.cst, &source, Language::Python).ok()
+/// `from <especificador> import a, b as c, (d, e)` a partir del token tras `from`.
+fn from_import(tokens: &[Token], mut at: usize, source: &str, out: &mut Vec<(String, String)>) {
+    let kind = |i: usize| tokens.get(i).map_or(EndOfFile, |t| t.kind);
+    let text = |i: usize| tokens.get(i).map_or("", |t| t.text(source));
+    let mut specifier = String::new();
+    while matches!(kind(at), Dot | Ellipsis | Ident) {
+        specifier.push_str(text(at));
+        at += 1;
+    }
+    let Some(module) = last_segment(&specifier).filter(|_| kind(at) == KwImport) else {
+        return;
+    };
+    at += 1;
+    loop {
+        match kind(at) {
+            LParen | Comma => at += 1,
+            Ident => {
+                out.push((module.to_owned(), text(at).to_owned()));
+                at += if kind(at + 1) == KwAs { 3 } else { 1 };
+            }
+            _ => break,
+        }
+    }
 }
 
 /// `tipos` de `.tipos`, `..app.tipos` o `app.tipos`; `None` para `.` (el propio paquete).

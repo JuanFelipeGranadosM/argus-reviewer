@@ -20,6 +20,13 @@ pub(super) fn file(p: &mut Parser) {
 
 fn statement(p: &mut Parser) {
     let before = p.pos();
+    p.nested(|_| (), dispatch);
+    if p.pos() == before {
+        p.error_and_bump("no se esperaba este token al inicio de una sentencia");
+    }
+}
+
+fn dispatch(p: &mut Parser) {
     match p.current() {
         LogicalNewline | Dedent => p.bump(),
         Indent => p.error_and_bump("indentación inesperada"),
@@ -36,9 +43,6 @@ fn statement(p: &mut Parser) {
         KwWith => compound::with_stmt(p),
         Ident if is_match_stmt(p) => compound::match_stmt(p),
         _ => simple_line(p),
-    }
-    if p.pos() == before {
-        p.error_and_bump("no se esperaba este token al inicio de una sentencia");
     }
 }
 

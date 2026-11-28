@@ -24,6 +24,10 @@ pub(super) fn expression(p: &mut Parser) {
 }
 
 pub(super) fn assignment(p: &mut Parser) -> Option<Completed> {
+    p.nested(Some, assignment_inner)
+}
+
+fn assignment_inner(p: &mut Parser) -> Option<Completed> {
     if let Some(arrow) = arrow(p) {
         return Some(arrow);
     }
@@ -156,6 +160,10 @@ fn type_operator(p: &mut Parser) -> bool {
 }
 
 fn unary(p: &mut Parser) -> Option<Completed> {
+    p.nested(Some, unary_inner)
+}
+
+fn unary_inner(p: &mut Parser) -> Option<Completed> {
     match p.current() {
         Bang | Tilde | Plus | Minus | PlusPlus | MinusMinus | KwTypeof | KwVoid | KwDelete
         | KwAwait => {

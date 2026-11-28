@@ -1,5 +1,6 @@
-//! Nombres que lee un f-string. El lexer deja cada f-string en un solo token, así que el binder busca
-//! los campos `{expr}` en su texto y lee los identificadores que no siguen a un `.`.
+//! Los campos de un f-string. El lexer deja cada f-string en un solo token, así que el binder busca
+//! los campos `{expr}` en su texto y lee los identificadores que no siguen a un `.`, y la huella de
+//! clones lee todos sus tokens: `{count}` y `{not count}` no hacen lo mismo.
 //!
 //! Sobreaproxima a propósito (una clave `{d['k']}` no lee `k`, pero un nombre de más nunca hace
 //! parecer muerto un símbolo vivo); lo que nunca hace es perder un nombre de un campo.
@@ -17,20 +18,64 @@ enum Mode {
     Spec,
 }
 
+/// Qué es un token de un campo.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// Un identificador; `attribute` si sigue a un `.`.
+    Name { attribute: bool },
+    /// Una palabra clave (`not`, `if`, `None`...).
+    Word,
+    /// Un operador o un signo (`-`, `(`, `[`, `==`, la conversión `!r`).
+    Sign,
+    /// Una cadena o un número, con su clase.
+    Literal(&'static str),
+}
+
+/// Un token de un campo: su rango (relativo al texto del f-string) y qué es.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Piece {
+    pub from: usize,
+    pub to: usize,
+    pub part: Part,
+}
+
+/// Los tokens de los campos de un f-string y su esqueleto: el texto sin las expresiones de los
+/// campos (el prefijo, las comillas, el texto literal y los formatos).
+pub(crate) struct Fields {
+    pub pieces: Vec<Piece>,
+    pub skeleton: String,
+}
+
 /// Rangos (relativos a `text`) de los identificadores que leen los campos del f-string `text`.
 pub(super) fn reads(text: &str) -> Vec<(usize, usize)> {
+    fields(text)
+        .pieces
+        .into_iter()
+        .filter(|p| p.part == Part::Name { attribute: false })
+        .map(|p| (p.from, p.to))
+        .collect()
+}
+
+/// Los campos del f-string `text`.
+pub(crate) fn fields(text: &str) -> Fields {
     let bytes = text.as_bytes();
+    let mut out = Fields {
+        pieces: Vec::new(),
+        skeleton: String::new(),
+    };
     let Some(body) = bytes.iter().position(|&c| c == b'"' || c == b'\'') else {
-        return Vec::new();
+        out.skeleton = text.to_owned();
+        return out;
     };
     let raw = bytes
         .get(..body)
         .is_some_and(|p| p.iter().any(|c| c.eq_ignore_ascii_case(&b'r')));
-    let mut out = Vec::new();
     let mut stack: Vec<Mode> = Vec::new();
     let mut i = body;
+    out.skeleton.push_str(text.get(..body).unwrap_or_default());
     while let Some(&c) = bytes.get(i) {
-        i = match stack.last().copied() {
+        let depth = stack.len();
+        let next = match stack.last().copied() {
             None => literal(bytes, i, c, raw, &mut stack),
             Some(Mode::Spec) => {
                 match c {
@@ -42,8 +87,16 @@ pub(super) fn reads(text: &str) -> Vec<(usize, usize)> {
                 }
                 i + 1
             }
-            Some(Mode::Expr(depth)) => expression(text, i, c, depth, &mut stack, &mut out),
+            Some(Mode::Expr(open)) => expression(text, i, c, open, &mut stack, &mut out.pieces),
         };
+        let shown = match stack.last() {
+            Some(Mode::Expr(_)) => stack.len() > depth,
+            _ => true,
+        };
+        if shown {
+            out.skeleton.push_str(text.get(i..next).unwrap_or_default());
+        }
+        i = next;
     }
     out
 }
@@ -73,7 +126,7 @@ fn expression(
     c: u8,
     depth: u32,
     stack: &mut Vec<Mode>,
-    out: &mut Vec<(usize, usize)>,
+    out: &mut Vec<Piece>,
 ) -> usize {
     let bytes = text.as_bytes();
     let set = |stack: &mut Vec<Mode>, mode| {
@@ -87,26 +140,41 @@ fn expression(
         b'}' if depth > 0 => set(stack, Mode::Expr(depth - 1)),
         b'}' => {
             stack.pop();
+            return i + 1;
         }
-        b':' if depth == 0 => set(stack, Mode::Spec),
-        b'!' if depth == 0 && bytes.get(i + 1) != Some(&b'=') => return i + 2,
+        b':' if depth == 0 => {
+            set(stack, Mode::Spec);
+            return i + 1;
+        }
+        b'!' if depth == 0 && bytes.get(i + 1) != Some(&b'=') => {
+            return push(out, (i, i + 2), Part::Sign)
+        }
         b'\'' | b'"' => {
-            let close = bytes.get(i + 1..).and_then(|r| r.iter().position(|&b| b == c));
-            return close.map_or(bytes.len(), |end| i + end + 2);
+            let close = bytes
+                .get(i + 1..)
+                .and_then(|r| r.iter().position(|&b| b == c));
+            let end = close.map_or(bytes.len(), |end| i + end + 2);
+            return push(out, (i, end), Part::Literal("str"));
         }
         _ if is_start(c) => return identifier(text, i, out),
         b'0'..=b'9' => {
-            let len = bytes
-                .get(i..)
-                .map_or(1, |r| r.iter().take_while(|&&b| is_part(b)).count());
-            return i + len.max(1);
+            let len = bytes.get(i..).map_or(1, |r| {
+                r.iter().take_while(|&&b| is_part(b) || b == b'.').count()
+            });
+            return push(out, (i, i + len.max(1)), Part::Literal("num"));
         }
+        _ if c.is_ascii_whitespace() => return i + 1,
         _ => {}
     }
-    i + 1
+    push(out, (i, i + 1), Part::Sign)
 }
 
-fn identifier(text: &str, i: usize, out: &mut Vec<(usize, usize)>) -> usize {
+fn push(out: &mut Vec<Piece>, (from, to): (usize, usize), part: Part) -> usize {
+    out.push(Piece { from, to, part });
+    to
+}
+
+fn identifier(text: &str, i: usize, out: &mut Vec<Piece>) -> usize {
     let bytes = text.as_bytes();
     let len = bytes
         .get(i..)
@@ -117,8 +185,17 @@ fn identifier(text: &str, i: usize, out: &mut Vec<(usize, usize)>) -> usize {
         .and_then(|before| before.iter().rev().find(|b| !b.is_ascii_whitespace()))
         == Some(&b'.');
     let word = text.get(i..end).unwrap_or_default();
-    if !attribute && !word.is_empty() && !KEYWORDS.contains(&word) {
-        out.push((i, end));
+    let part = if KEYWORDS.contains(&word) {
+        Part::Word
+    } else {
+        Part::Name { attribute }
+    };
+    if !word.is_empty() {
+        out.push(Piece {
+            from: i,
+            to: end,
+            part,
+        });
     }
     end
 }

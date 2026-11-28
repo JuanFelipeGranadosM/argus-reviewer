@@ -62,9 +62,15 @@ impl ModuleIndex {
 
 fn load(path: &Path) -> Option<ModuleExports> {
     let source = std::fs::read_to_string(path).ok()?;
+    exports_of_source(path, &source)
+}
+
+/// Exportaciones de `source` como si fuera el contenido de `path` (el modo incremental pasa la
+/// versión base de un módulo cambiado).
+pub fn exports_of_source(path: &Path, source: &str) -> Option<ModuleExports> {
     let language = Language::from_path(path)?;
-    let lexed = lex_file(&source, language, path).ok()?;
-    let parsed = parse(&source, &lexed, language, path);
+    let lexed = lex_file(source, language, path).ok()?;
+    let parsed = parse(source, &lexed, language, path);
     let mut arena = ProjectArena::default();
     let file = arena
         .add_file(FileRecord {
@@ -73,7 +79,7 @@ fn load(path: &Path) -> Option<ModuleExports> {
             text: String::new(),
         })
         .ok()?;
-    bind(&mut arena, file, &parsed.cst, &source, language).ok()?;
+    bind(&mut arena, file, &parsed.cst, source, language).ok()?;
     let mut exports = exports_of(&arena, file, language);
     exports.opaque |= !parsed.errors.is_empty() || !lexed.errors.is_empty();
     Some(exports)

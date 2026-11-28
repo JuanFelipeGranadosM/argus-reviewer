@@ -172,7 +172,10 @@ impl ProjectArena {
 
     pub fn add_reference(&mut self, reference: Reference) -> Result<(), ArenaError> {
         next_id(self.references.len(), "references")?;
-        if let Some(symbol) = reference.symbol.and_then(|s| self.symbols.get_mut(s.0 as usize)) {
+        if let Some(symbol) = reference
+            .symbol
+            .and_then(|s| self.symbols.get_mut(s.0 as usize))
+        {
             match reference.access {
                 Access::Read => symbol.reads += 1,
                 Access::Write => symbol.writes += 1,

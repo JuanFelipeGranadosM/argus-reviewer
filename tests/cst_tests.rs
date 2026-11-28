@@ -412,3 +412,16 @@ fn jsx_and_regex_parse_cleanly() {
         "{text}"
     );
 }
+
+#[test]
+fn generic_jsx_elements_parse_as_children_attributes_and_nested() {
+    for source in [
+        "const a = (<div><Lista<Fila> value={t} /></div>);\n",
+        "const a = <A x={<Lista<Fila> />} />;\n",
+        "const a = <div><ui.Tabla<Map<string, Fila[]>> filas={f}>hola</ui.Tabla></div>;\n",
+    ] {
+        let parsed = parse_as("a.tsx", source);
+        assert!(parsed.errors.is_empty(), "{source}: {:?}", parsed.errors);
+        assert_eq!(rebuilt(&parsed, source), source);
+    }
+}

@@ -8,6 +8,11 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+mod notices;
+mod overrides;
+
+pub use overrides::{BudgetsPatch, Override};
+
 pub const CONFIG_FILE: &str = ".argus.toml";
 
 #[derive(Debug, thiserror::Error)]
@@ -22,9 +27,18 @@ pub enum ConfigError {
         path: PathBuf,
         source: Box<toml::de::Error>,
     },
-    #[error("{path}: `[rules]` nombra una regla que no existe: {id}")]
-    UnknownRule { path: PathBuf, id: String },
+    #[error("{path}: `[rules]` nombra una regla que no existe: {id}{hint}")]
+    UnknownRule {
+        path: PathBuf,
+        id: String,
+        hint: String,
+    },
+    #[error("{path}: `[general] languages` admite python, javascript y typescript, no {language}")]
+    UnknownLanguage { path: PathBuf, language: String },
 }
+
+/// Lenguajes que admite `[general] languages`.
+const LANGUAGES: &[&str] = &["python", "javascript", "typescript"];
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -34,12 +48,19 @@ pub struct Config {
     pub typing: Typing,
     pub security: Security,
     pub style: Style,
+    pub gate: Gate,
     /// Nivel de cada regla por ID (`"ARGUS-IDIOM-002" = "off"`): cada equipo apaga, suaviza o
     /// endurece las reglas que no encajan con su forma de programar.
     pub rules: BTreeMap<String, Level>,
+    /// Lo que el archivo dice sin efecto ([`notices`]); la CLI lo avisa con [`Config::noticed`].
+    #[serde(skip)]
+    pub notices: Vec<String>,
+    /// Presupuestos y niveles por ruta ([`overrides`]), en el orden del archivo.
+    pub overrides: Vec<Override>,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Deserialize)]
+/// Ordenados de más laxo a más estricto.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
     Off,
@@ -70,11 +91,32 @@ pub struct Style {
     pub js_function_naming: Naming,
 }
 
+/// Puerta previa a la escritura (`argus check`, hook `PreToolUse`): deniega la edición de un agente
+/// que introduce o empeora un problema bloqueante.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Gate {
+    /// Con `false`, la puerta permite toda edición sin analizarla.
+    pub enabled: bool,
+    /// Si argus falla (código 2), el hook permite la edición en lugar de denegarla.
+    pub fail_open: bool,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            fail_open: true,
+        }
+    }
+}
+
 /// Siempre excluidos, se configure lo que se configure: analizar dependencias o artefactos de build
 /// solo produce ruido. Las entradas ocultas (`.git`, `.venv`, ...) también se omiten siempre.
 pub const BUILTIN_EXCLUDES: &[&str] = &[
     "node_modules",
     "venv",
+    "site-packages",
     "dist",
     "build",
     "__pycache__",
@@ -113,7 +155,9 @@ impl General {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Budgets {
+    /// Líneas de código del archivo, sin blancas, comentarios, docstrings ni imports.
     pub max_file_lines: u32,
+    /// Líneas de código propias de una función, sin blancas, comentarios ni docstring.
     pub max_function_lines: u32,
     pub max_parameters: u32,
     pub max_cyclomatic_complexity: u32,
@@ -123,8 +167,8 @@ pub struct Budgets {
 impl Default for Budgets {
     fn default() -> Self {
         Self {
-            max_file_lines: 400,
-            max_function_lines: 65,
+            max_file_lines: 320,
+            max_function_lines: 60,
             max_parameters: 5,
             max_cyclomatic_complexity: 12,
             max_comment_to_code_ratio: 0.25,
@@ -174,17 +218,29 @@ impl Default for Security {
 
 impl Config {
     pub fn parse(text: &str, path: &Path) -> Result<Self, ConfigError> {
-        let config: Self = toml::from_str(text).map_err(|source| ConfigError::Invalid {
+        let invalid = |source| ConfigError::Invalid {
             path: path.to_path_buf(),
             source: Box::new(source),
-        })?;
-        match config.rules.keys().find(|id| !crate::rules::is_known(id)) {
-            Some(id) => Err(ConfigError::UnknownRule {
+        };
+        let table: toml::Table = toml::from_str(text).map_err(invalid)?;
+        let mut config: Self = toml::from_str(text).map_err(invalid)?;
+        config.notices = notices::inert(&table);
+        if let Some(language) = config
+            .general
+            .languages
+            .iter()
+            .find(|l| !LANGUAGES.iter().any(|known| known.eq_ignore_ascii_case(l)))
+        {
+            return Err(ConfigError::UnknownLanguage {
                 path: path.to_path_buf(),
-                id: id.clone(),
-            }),
-            None => Ok(config),
+                language: language.clone(),
+            });
         }
+        config.rules = rule_ids(std::mem::take(&mut config.rules), path)?;
+        for entry in &mut config.overrides {
+            entry.rules = rule_ids(std::mem::take(&mut entry.rules), path)?;
+        }
+        Ok(config)
     }
 
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
@@ -206,62 +262,58 @@ impl Config {
         }
         Ok(Self::default())
     }
+
+    /// Como [`Config::discover`], pero busca el `.argus.toml` en `start` (o en su carpeta, si es un
+    /// archivo) y en las carpetas superiores, hasta la raíz del repositorio git que la contiene y sin
+    /// llegar a la carpeta personal: `argus scan src/lib` revisa con la configuración del proyecto.
+    pub fn discover_upward(start: &Path, explicit: Option<&Path>) -> Result<Self, ConfigError> {
+        if explicit.is_some() {
+            return Self::discover(start, explicit);
+        }
+        let Ok(absolute) = std::path::absolute(start) else {
+            return Self::discover(start, None);
+        };
+        let first = if absolute.is_file() {
+            absolute.parent().unwrap_or(&absolute)
+        } else {
+            &absolute
+        };
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+        for dir in first.ancestors() {
+            if home.as_deref().is_some_and(|home| dir == Path::new(home)) {
+                break;
+            }
+            let candidate = dir.join(CONFIG_FILE);
+            if candidate.is_file() {
+                return Self::load(&candidate);
+            }
+            if dir.join(".git").exists() {
+                break;
+            }
+        }
+        Ok(Self::default())
+    }
+}
+
+/// Los niveles de `[rules]` con cada regla por su ID, aunque se escribiera con su nombre corto.
+fn rule_ids(
+    written: BTreeMap<String, Level>,
+    path: &Path,
+) -> Result<BTreeMap<String, Level>, ConfigError> {
+    written
+        .into_iter()
+        .map(|(name, level)| match notices::rule_id(&name) {
+            Some(id) => Ok((id.to_owned(), level)),
+            None => Err(ConfigError::UnknownRule {
+                path: path.to_path_buf(),
+                hint: notices::closest_rule(&name)
+                    .map(|id| format!(" (¿quisiste decir {id}?)"))
+                    .unwrap_or_default(),
+                id: name,
+            }),
+        })
+        .collect()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn missing_keys_take_defaults() {
-        let config = Config::parse("[budgets]\nmax_file_lines = 300\n", Path::new("t")).unwrap();
-        assert_eq!(config.budgets.max_file_lines, 300);
-        assert_eq!(config.budgets.max_function_lines, 65);
-    }
-
-    #[test]
-    fn user_excludes_add_to_builtin_ones() {
-        let config = Config::parse("[general]\nexclude = [\"pkg\"]\n", Path::new("t")).unwrap();
-        let all = config.general.all_excludes();
-        assert!(all.iter().any(|e| e == "node_modules"));
-        assert!(all.iter().any(|e| e == "pkg"));
-    }
-
-    #[test]
-    fn spec_example_sections_are_accepted() {
-        let text = "[clones]\nenabled = true\n[typing]\nforbid_ts_explicit_any = true\n";
-        assert!(Config::parse(text, Path::new("t")).is_ok());
-    }
-
-    #[test]
-    fn typing_and_security_switches_are_read() {
-        let text = "[typing]
-forbid_ts_explicit_any = false
-[security]
-forbid_dynamic_eval = false
-";
-        let config = Config::parse(text, Path::new("t")).unwrap();
-        assert!(!config.typing.forbid_ts_explicit_any);
-        assert!(config.typing.require_python_param_types);
-        assert!(!config.security.forbid_dynamic_eval);
-        assert!(config.security.forbid_empty_catch);
-    }
-
-    #[test]
-    fn rule_levels_and_style_are_read_and_unknown_ids_rejected() {
-        let text =
-            "[rules]\n\"ARGUS-IDIOM-002\" = \"off\"\n[style]\njs_function_naming = \"camelCase\"\n";
-        let config = Config::parse(text, Path::new("t")).unwrap();
-        assert_eq!(config.rules.get("ARGUS-IDIOM-002"), Some(&Level::Off));
-        assert_eq!(config.style.js_function_naming, Naming::CamelCase);
-        assert_eq!(config.style.python_function_naming, Naming::Auto);
-        let typo = Config::parse("[rules]\n\"ARGUS-IDIOM-999\" = \"off\"\n", Path::new("t"));
-        assert!(matches!(typo, Err(ConfigError::UnknownRule { .. })));
-    }
-
-    #[test]
-    fn typo_in_budgets_is_rejected() {
-        let err = Config::parse("[budgets]\nmax_file_line = 10\n", Path::new("t"));
-        assert!(matches!(err, Err(ConfigError::Invalid { .. })));
-    }
-}
+mod tests;

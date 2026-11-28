@@ -1,13 +1,19 @@
 //! Pipeline de `argus scan`: recorrer, lexear, aplicar reglas y producir un [`Report`] determinista.
 
-mod baseline;
+pub(crate) mod baseline;
+mod dependents;
+mod generated;
+pub(crate) mod history;
 mod incremental;
-mod walk;
+pub(crate) mod moves;
+pub(crate) mod renames;
+pub(crate) mod walk;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::arena::Language;
+use crate::clones::{self, CloneIndex};
 use crate::config::Config;
 use crate::git::GitError;
 use crate::lexer::lex_file;
@@ -15,12 +21,15 @@ use crate::modules::{self, ModuleIndex};
 use crate::reporters::{Diagnostic, Report};
 use crate::rules::{self, FileContext, UNREADABLE_FILE};
 
-/// Media de bytes por línea por encima de la cual un archivo se trata como minificado o generado
-/// (bundles copiados a `assets/`, `*.min.js`): el código escrito a mano ronda los 30-40.
-const GENERATED_BYTES_PER_LINE: usize = 300;
-const GENERATED_MIN_BYTES: usize = 4096;
+/// Cómo entra un archivo en ARGUS-DUP-001.
+pub(crate) enum Clones<'a> {
+    /// El índice del proyecto ya está completo: la regla se aplica al analizar el archivo.
+    Ready(&'a CloneIndex),
+    /// Escaneo completo: se anotan las huellas y la regla se aplica al final, sin relexear.
+    Collect(&'a mut CloneIndex),
+}
 
-enum Outcome {
+pub(crate) enum Outcome {
     Analyzed(Vec<Diagnostic>),
     Generated,
 }
@@ -38,7 +47,8 @@ pub enum ScanError {
     Git(#[from] GitError),
 }
 
-pub use incremental::diff;
+pub(crate) use generated::looks_generated;
+pub use incremental::{diff, diff_turn};
 
 pub fn scan(root: &Path, config: &Config) -> Result<Report, ScanError> {
     if !root.exists() {
@@ -47,6 +57,8 @@ pub fn scan(root: &Path, config: &Config) -> Result<Report, ScanError> {
     let mut report = Report::default();
     let files = walk::collect(root, &config.general.all_excludes())?;
     let mut index = ModuleIndex::new(python_files(&files));
+    let mut found = CloneIndex::new();
+    let mut dup = Clones::Collect(&mut found);
     for path in files {
         let Some(language) = Language::from_path(&path) else {
             continue;
@@ -55,7 +67,7 @@ pub fn scan(root: &Path, config: &Config) -> Result<Report, ScanError> {
             continue;
         }
         let display = walk::display_path(root, &path);
-        match analyze(&path, &display, language, config, &mut index) {
+        match analyze(&path, &display, language, config, &mut index, &mut dup) {
             Outcome::Analyzed(diagnostics) => {
                 report.summary.files_scanned += 1;
                 report.diagnostics.extend(diagnostics);
@@ -63,11 +75,31 @@ pub fn scan(root: &Path, config: &Config) -> Result<Report, ScanError> {
             Outcome::Generated => report.summary.files_generated += 1,
         }
     }
+    report
+        .diagnostics
+        .extend(rules::project_duplicates(&found, config));
     report.finalize();
     Ok(report)
 }
 
-fn python_files(files: &[PathBuf]) -> Vec<PathBuf> {
+/// Índice de clones de los archivos de `root` que `argus scan` analizaría, con las rutas mostradas
+/// relativas a `root`.
+pub fn clone_index(root: &Path, config: &Config) -> Result<CloneIndex, ScanError> {
+    let files = walk::collect(root, &config.general.all_excludes())?;
+    Ok(index_clones(root, &files, config))
+}
+
+pub(crate) fn index_clones(root: &Path, files: &[PathBuf], config: &Config) -> CloneIndex {
+    CloneIndex::build_cached(
+        root,
+        files.iter().filter_map(|path| {
+            let language = Language::from_path(path)?;
+            language_enabled(config, language).then(|| (path, walk::display_path(root, path)))
+        }),
+    )
+}
+
+pub(crate) fn python_files(files: &[PathBuf]) -> Vec<PathBuf> {
     files
         .iter()
         .filter(|p| Language::from_path(p) == Some(Language::Python))
@@ -75,7 +107,7 @@ fn python_files(files: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
-fn language_enabled(config: &Config, language: Language) -> bool {
+pub(crate) fn language_enabled(config: &Config, language: Language) -> bool {
     let name = match language {
         Language::Python => "python",
         Language::JavaScript => "javascript",
@@ -94,23 +126,25 @@ fn analyze(
     language: Language,
     config: &Config,
     index: &mut ModuleIndex,
+    dup: &mut Clones,
 ) -> Outcome {
     match fs::read_to_string(path) {
-        Ok(source) => analyze_source(&source, path, display, language, config, index),
+        Ok(source) => analyze_source(&source, path, display, language, config, index, dup),
         Err(err) => Outcome::Analyzed(unreadable(display, &err.to_string(), config)),
     }
 }
 
 /// Analiza `source` como si fuera el contenido de `path` (el modo incremental pasa la versión base).
-fn analyze_source(
+pub(crate) fn analyze_source(
     source: &str,
     path: &Path,
     display: &str,
     language: Language,
     config: &Config,
     index: &mut ModuleIndex,
+    dup: &mut Clones,
 ) -> Outcome {
-    if looks_generated(source) {
+    if looks_generated(source, language) {
         return Outcome::Generated;
     }
     let lexed = match lex_file(source, language, path) {
@@ -118,14 +152,40 @@ fn analyze_source(
         Err(err) => return Outcome::Analyzed(unreadable(display, &err.to_string(), config)),
     };
     let semantic = modules::analyze(path, source, &lexed, language, index);
+    let indexable = clones::indexable(display, source);
+    let ready = match dup {
+        Clones::Ready(found) if indexable => Some(*found),
+        Clones::Ready(_) | Clones::Collect(_) => None,
+    };
     let ctx = FileContext::new(display, source, &lexed, language, config)
-        .with_semantic(semantic.as_ref());
-    Outcome::Analyzed(rules::check(&ctx))
+        .with_semantic(semantic.as_ref())
+        .with_clones(ready);
+    let diagnostics = rules::check(&ctx);
+    if let (Clones::Collect(found), true) = (dup, indexable) {
+        let units = clones::units(source, &lexed, language, &ctx.outline, &ctx.lines);
+        found.insert(display, &units);
+    }
+    Outcome::Analyzed(diagnostics)
 }
 
-fn looks_generated(source: &str) -> bool {
-    let lines = source.lines().count().max(1);
-    source.len() >= GENERATED_MIN_BYTES && source.len() / lines > GENERATED_BYTES_PER_LINE
+/// Analiza `source` sin el resto del proyecto (sin índices de módulos ni de clones): basta para los
+/// problemas de cada función de un archivo de la base del que se mueve alguna.
+pub(crate) fn analyze_alone(
+    source: &str,
+    path: &Path,
+    display: &str,
+    language: Language,
+    config: &Config,
+) -> Vec<Diagnostic> {
+    let mut index = ModuleIndex::new(Vec::new());
+    let mut found = CloneIndex::new();
+    let mut dup = Clones::Collect(&mut found);
+    match analyze_source(
+        source, path, display, language, config, &mut index, &mut dup,
+    ) {
+        Outcome::Analyzed(diagnostics) => diagnostics,
+        Outcome::Generated => Vec::new(),
+    }
 }
 
 fn unreadable(display: &str, reason: &str, config: &Config) -> Vec<Diagnostic> {

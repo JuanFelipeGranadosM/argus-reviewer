@@ -101,7 +101,11 @@ impl Binder<'_> {
         let mut names = std::mem::take(&mut self.exports);
         let mut opaque = self.opaque_exports;
         let symbols = self.arena.symbols.get(start.symbols as usize..);
-        for symbol in symbols.unwrap_or_default().iter().filter(|s| s.scope == module) {
+        for symbol in symbols
+            .unwrap_or_default()
+            .iter()
+            .filter(|s| s.scope == module)
+        {
             if self.python || symbol.flags.exported {
                 names.push(symbol.name);
             }

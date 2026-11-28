@@ -7,7 +7,7 @@
 //! se resuelven igual que el resto.
 
 mod javascript;
-mod python;
+pub(crate) mod python;
 
 use std::collections::HashMap;
 

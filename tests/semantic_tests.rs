@@ -154,13 +154,72 @@ fn typescript_dead_code_and_broken_relative_imports() {
             ),
         ])
     );
-    for file in ["src/api.ts", "src/barrel.ts", "src/util.js", "src/script.js"] {
+    for file in [
+        "src/api.ts",
+        "src/barrel.ts",
+        "src/util.js",
+        "src/script.js",
+    ] {
         assert_eq!(semantic(&report, file), [], "{file}");
     }
 }
 
 /// Recuento de las reglas semánticas sobre una carpeta real, para revisar falsos positivos:
 /// `ARGUS_SCAN_DIR=<carpeta> cargo test --test semantic_tests corpus -- --ignored --nocapture`.
+/// Instrucción de cada diagnóstico de import de `file`, por regla.
+fn import_instructions(report: &Report, file: &str) -> BTreeMap<String, String> {
+    report
+        .diagnostics
+        .iter()
+        .filter(|d| d.file == file && d.id.contains("-IMPORT-"))
+        .filter_map(|d| {
+            Some((
+                d.id.to_owned(),
+                d.agent_action.as_ref()?.instruction.clone(),
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn broken_imports_propose_the_likely_typo() {
+    let root = project(
+        "semantic_typos",
+        &[
+            ("web/utils/format.ts", "export function formatDate(d: Date) { return d; }\n"),
+            (
+                "web/main.ts",
+                "import { fomat } from './utils/fomat';\nimport { formatDat, nada } from './utils/format';\nconsole.log(fomat, formatDat, nada);\n",
+            ),
+            ("py/pedidos.py", "def crear_pedido():\n    return 1\n"),
+            (
+                "py/app.py",
+                "from .pedido import x\nfrom .pedidos import crear_pedidos\nprint(x, crear_pedidos)\n",
+            ),
+        ],
+    );
+    let report = scan(&root, &Config::default()).unwrap();
+    let web = import_instructions(&report, "web/main.ts");
+    assert!(
+        web["ARGUS-IMPORT-001"].ends_with("Erratas probables: `./utils/fomat` → `./utils/format`."),
+        "{web:?}"
+    );
+    assert!(
+        web["ARGUS-IMPORT-002"]
+            .ends_with("Erratas probables: `formatDat` → `formatDate` (de `./utils/format`)."),
+        "{web:?}"
+    );
+    let py = import_instructions(&report, "py/app.py");
+    assert!(
+        py["ARGUS-IMPORT-001"].contains("`.pedido` → `.pedidos`"),
+        "{py:?}"
+    );
+    assert!(
+        py["ARGUS-IMPORT-002"].contains("`crear_pedidos` → `crear_pedido` (de `.pedidos`)"),
+        "{py:?}"
+    );
+}
+
 #[test]
 #[ignore = "necesita ARGUS_SCAN_DIR"]
 fn corpus() {
@@ -171,7 +230,11 @@ fn corpus() {
     let mut by_rule: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for d in &report.diagnostics {
         if d.id.contains("-DEAD-") || d.id.contains("-IMPORT-") {
-            let lines = d.agent_action.as_ref().map(|a| a.lines.clone()).unwrap_or_default();
+            let lines = d
+                .agent_action
+                .as_ref()
+                .map(|a| a.lines.clone())
+                .unwrap_or_default();
             by_rule
                 .entry(d.id)
                 .or_default()

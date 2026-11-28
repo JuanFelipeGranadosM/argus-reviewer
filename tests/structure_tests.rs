@@ -321,3 +321,39 @@ class C:
     assert_eq!(missing.agent_action.as_ref().unwrap().lines, [1, 19]);
     assert!(missing.message.contains("`publica`, `__repr__`"));
 }
+
+#[test]
+fn literal_fallbacks_are_defaults_not_branches() {
+    let js = "export function fila(r, t) {
+  const a = [r.a ?? '', r.b ?? 0, r.c || null, r.d ?? [], r.e ?? -1, r.f || undefined];
+  const b = { x: r.x ?? `fijo`, y: r.y ?? {} };
+  const c = r.c ?? t;
+  const d = r.d || f();
+  const e = (r.e ?? 0) + (r.f ?? '' + t);
+  return a && b && c && d && e;
+}
+";
+    assert_eq!(summary("a.ts", js), owned(&[("fila", 2, 8)]));
+    let py = "def nombre(p, q):\n    a = p or ''\n    b = (q or 0, p or [])\n    c = p or q\n    return a or None\n";
+    assert_eq!(summary("a.py", py), owned(&[("nombre", 2, 2)]));
+}
+
+#[test]
+fn api_callbacks_and_this_do_not_count_as_parameters() {
+    let src =
+        "export function c(this: Window, a: number, b: number, c: number, d: number, e: number) {}
+s.replace(/x/g, (m, d1, col, d2, row, offset, whole) => m);
+el.addEventListener('x', function (a, b, c, d, e, f) {});
+export const propia = (a, b, c, d, e, f) => a;
+";
+    let ids = rule_ids("a.ts", src, &Config::default());
+    let count = ids.iter().filter(|id| **id == "ARGUS-BLOAT-003").count();
+    assert_eq!(count, 1, "{ids:?}");
+    let outline = outline_of("a.ts", src);
+    let c = outline
+        .functions
+        .iter()
+        .find(|f| f.name.as_deref() == Some("c"))
+        .unwrap();
+    assert_eq!(c.params.len(), 5);
+}

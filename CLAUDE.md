@@ -31,8 +31,11 @@ de análisis estático, inferencia estructural de tipos y refactorización autom
 
 ## Entorno de esta máquina (Windows)
 - Toolchain: `stable-x86_64-pc-windows-gnu` (no hay Build Tools de MSVC). `cargo` está en `%USERPROFILE%\.cargo\bin`.
-- Una directiva de Control de aplicaciones (WDAC) corporativa bloquea `rustfmt` y los binarios de test en
-  `--release` ("os error 4551"). No intentes saltarla: indícalo en el resumen y sigue con clippy y tests en debug.
+- Una directiva de Control de aplicaciones (WDAC) corporativa llegó a bloquear `rustfmt`, `argus.exe` y
+  binarios de test ("os error 4551"). Hoy `cargo fmt`, `argus.exe` y los tests en debug funcionan. Si el error
+  vuelve, no intentes saltarlo: indícalo en el resumen y sigue con clippy y tests en debug.
+- Puerta (D19): `node scripts/replay_gate.mjs target/debug/argus.exe <repo git> --commits 10` repite la
+  historia de un repositorio con `argus check` (solo lectura: `git log`, `show` y `archive`).
 - El toolchain GNU no trae ensamblador (`as.exe`), así que las crates que usan `raw-dylib` (`windows-sys`) no
   enlazan. Por eso `clap` va sin la feature `color`. Antes de añadir `ignore`, `rayon` o `blake3`, verifica
   que `cargo test` sigue enlazando; si no, hace falta MSVC Build Tools o un MinGW-w64 completo.
@@ -61,7 +64,8 @@ Hecho: lexers de Python y JS/TS (D11), esqueleto estructural (D13), `argus scan`
 tipado y seguridad, `argus diff` incremental frente a git (D14) y niveles contrato/aviso/sugerencia
 ajustables por proyecto (D15), CST en arena y parsers de Python y JS/TS con recuperación de errores (D17).
 Con eso se cumple el criterio de D4. En la Fase 2: binder sobre el CST, resolución de imports relativos y
-reglas de imports rotos y código muerto (D18). Las reglas anteriores aún leen el esqueleto: pasan al CST sin
+reglas de imports rotos y código muerto (D18). Puerta previa a la escritura (`argus check`), índice de
+clones exactos con `ARGUS-DUP-001` y mapa `argus contexto` (D19). Las reglas anteriores aún leen el esqueleto: pasan al CST sin
 cambiar su salida.
 
 ## Contrato de `argus scan`

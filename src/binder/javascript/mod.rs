@@ -116,7 +116,9 @@ fn jsx(b: &mut Binder, node: Node) {
     for (i, token) in parts.iter().enumerate() {
         let opens_tag = matches!(previous, Some(Lt | Slash));
         let dotted = parts.get(i + 1).is_some_and(|t| t.kind == Dot);
-        let component = b.text(token.range).starts_with(|c: char| c.is_ascii_uppercase());
+        let component = b
+            .text(token.range)
+            .starts_with(|c: char| c.is_ascii_uppercase());
         if token.kind == Ident && opens_tag && (component || dotted) {
             b.read(token.range);
         }

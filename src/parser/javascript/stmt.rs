@@ -6,7 +6,7 @@ use crate::syntax::SyntaxKind::{self, *};
 
 pub(super) fn statement(p: &mut Parser) {
     let before = p.pos();
-    dispatch(p);
+    p.nested(|_| (), dispatch);
     if p.pos() == before {
         p.error_and_bump("no se esperaba este token al inicio de una sentencia");
     }
@@ -46,6 +46,7 @@ fn dispatch(p: &mut Parser) {
             module::export(p, m);
         }
         KwEnum => module::enum_decl(p),
+        KwAwait if starts_using(p) => var_stmt(p),
         Ident => word_statement(p),
         _ => expression_statement(p),
     }
@@ -73,7 +74,7 @@ fn single(p: &mut Parser, kind: SyntaxKind) {
 /// Sentencias que empiezan por un identificador: `let`, `async function`, etiquetas y, en TypeScript,
 /// las declaraciones de tipos.
 fn word_statement(p: &mut Parser) {
-    if starts_let(p) {
+    if starts_let(p) || starts_using(p) {
         var_stmt(p);
     } else if p.at_word("async") && p.nth(1) == KwFunction && !p.newline_before_nth(1) {
         decl::function(p, false);
@@ -94,6 +95,16 @@ fn starts_let(p: &mut Parser) -> bool {
         && !matches!(p.nth(1), KwIn | KwInstanceof)
 }
 
+/// `using x = …` y `await using x = …` (TypeScript 5.2, ES2026): la palabra y el nombre van en la
+/// misma línea, y sin nombre detrás (`using(x)`, `using.x`, `for (using of xs)`) `using` es un
+/// identificador.
+fn starts_using(p: &mut Parser) -> bool {
+    let at = usize::from(p.at(KwAwait));
+    let word = p.nth(at) == Ident && p.nth_text(at) == "using";
+    let same_line = !p.newline_before_nth(at + 1) && (at == 0 || !p.newline_before_nth(1));
+    word && same_line && p.nth(at + 1) == Ident && p.nth_text(at + 1) != "of"
+}
+
 fn expression_statement(p: &mut Parser) {
     let m = p.start();
     expr::expression(p);
@@ -108,8 +119,9 @@ fn var_stmt(p: &mut Parser) {
     m.complete(p, VarDecl);
 }
 
-/// `var|let|const a = 1, [b, c] = d`: la palabra y sus declaradores, sin el `;`.
+/// `var|let|const|using|await using a = 1, [b, c] = d`: las palabras y sus declaradores, sin el `;`.
 pub(super) fn declarations(p: &mut Parser) {
+    p.eat(KwAwait);
     p.bump();
     loop {
         let m = p.start();
@@ -199,7 +211,7 @@ fn for_stmt(p: &mut Parser) {
 
 fn for_head(p: &mut Parser) {
     let saved = std::mem::replace(&mut p.no_in, true);
-    if matches!(p.current(), KwVar | KwConst) || starts_let(p) {
+    if matches!(p.current(), KwVar | KwConst) || starts_let(p) || starts_using(p) {
         let m = p.start();
         declarations(p);
         m.complete(p, VarDecl);

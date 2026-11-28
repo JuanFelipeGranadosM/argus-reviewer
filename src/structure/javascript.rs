@@ -19,7 +19,10 @@ pub(super) fn outline(sig: &Sig, typescript: bool) -> Outline {
             Some(Ident) if sig.is(i + 1, FatArrow) => arrow_single(sig, i),
             _ => None,
         };
-        outline.functions.extend(function);
+        outline.functions.extend(function.map(|mut f| {
+            f.argument = f.name.is_none() && js_facts::is_call_argument(sig, f.first);
+            f
+        }));
         js_facts::collect(sig, i, typescript, &mut outline);
         outline.idioms.extend(idioms::javascript(sig, i));
         outline
@@ -58,7 +61,11 @@ fn function_keyword(sig: &Sig, i: usize) -> Option<Function> {
     let last = sig.close_of(body)?;
     let first = async_before(sig, i);
     let name = name.or_else(|| binding_name(sig, first));
-    Some(Function::new(sig, name, (first, last)).with_signature(params(sig, j, close), has_return))
+    Some(
+        Function::new(sig, name, (first, last))
+            .with_signature(params(sig, j, close), has_return)
+            .closed_at(sig, close),
+    )
 }
 
 fn arrow_with_parens(sig: &Sig, open: usize) -> Option<Function> {
@@ -81,7 +88,8 @@ fn arrow_with_parens(sig: &Sig, open: usize) -> Option<Function> {
     let name = binding_name(sig, first);
     Some(
         Function::new(sig, name, (first, last))
-            .with_signature(params(sig, open, close), has_return),
+            .with_signature(params(sig, open, close), has_return)
+            .closed_at(sig, close),
     )
 }
 
@@ -98,7 +106,11 @@ fn arrow_single(sig: &Sig, i: usize) -> Option<Function> {
         annotated: false,
     };
     let name = binding_name(sig, first);
-    Some(Function::new(sig, name, (first, last)).with_signature(vec![param], false))
+    Some(
+        Function::new(sig, name, (first, last))
+            .with_signature(vec![param], false)
+            .closed_at(sig, i),
+    )
 }
 
 /// `nombre(...) {` en una clase u objeto literal, incluidos getters, setters y `constructor`.
@@ -129,7 +141,8 @@ fn method(sig: &Sig, open: usize) -> Option<Function> {
     let name = Some(clean_name(sig.text(name_at)));
     Some(
         Function::new(sig, name, (name_at, last))
-            .with_signature(params(sig, open, close), has_return),
+            .with_signature(params(sig, open, close), has_return)
+            .closed_at(sig, close),
     )
 }
 
@@ -156,6 +169,7 @@ fn params(sig: &Sig, open: usize, close: usize) -> Vec<Param> {
             let annotated = sig.find_top_level(at, last, |k| k == Colon).is_some();
             Param { name, annotated }
         })
+        .filter(|param| param.name != "this")
         .collect()
 }
 

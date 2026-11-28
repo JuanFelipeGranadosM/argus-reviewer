@@ -1,6 +1,7 @@
 //! Modelo semántico de un archivo para las reglas: su arena ligada y el estado de cada import frente
 //! al disco (si el módulo relativo existe y exporta lo que se importa de él).
 
+mod hints;
 mod importers;
 mod index;
 pub mod resolve;
@@ -8,24 +9,28 @@ pub mod resolve;
 use std::collections::HashSet;
 use std::path::Path;
 
-pub use index::{ModuleExports, ModuleIndex};
+pub use index::{exports_of_source, ModuleExports, ModuleIndex};
 use resolve::Target;
 
 use crate::arena::{FileId, FileRecord, ImportEdge, Imported, Language, ProjectArena, SymbolKind};
 use crate::binder::bind;
 use crate::cst::Cst;
 use crate::lexer::Lexed;
-use crate::parser::parse;
+use crate::parser::{parse, ParseError};
 use crate::syntax::{SyntaxKind, TextRange};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ImportCheck {
     /// Paquete instalado, alias o import protegido por un `try`: no se comprueba.
     Unchecked,
-    /// Ruta relativa que no lleva a ningún archivo.
-    Unresolved,
-    /// El módulo existe; `missing` indexa `ImportEdge::names` con los que no exporta.
-    Resolved { missing: Vec<usize> },
+    /// Ruta relativa que no lleva a ningún archivo; `hint`, la vecina de nombre parecido que sí existe.
+    Unresolved { hint: Option<String> },
+    /// El módulo existe; `missing` indexa `ImportEdge::names` con los que no exporta y `hints` tiene,
+    /// para cada uno, el nombre parecido que sí exporta.
+    Resolved {
+        missing: Vec<usize>,
+        hints: Vec<Option<String>>,
+    },
 }
 
 pub struct FileSemantic {
@@ -38,6 +43,8 @@ pub struct FileSemantic {
     pub imports: Vec<ImportCheck>,
     /// Imports de módulo de Python sin leer aquí que otro archivo importa de este: se reexportan.
     pub reexported: HashSet<String>,
+    /// Errores de recuperación del parser (los del lexer van aparte, en `Lexed::errors`).
+    pub parse_errors: Vec<ParseError>,
 }
 
 impl FileSemantic {
@@ -82,6 +89,7 @@ pub fn analyze(
         clean: parsed.errors.is_empty() && lexed.errors.is_empty(),
         imports,
         reexported,
+        parse_errors: parsed.errors,
     })
 }
 
@@ -135,32 +143,60 @@ fn check(
         Language::JavaScript | Language::TypeScript => resolve::javascript(path, &edge.specifier),
     };
     let python = language == Language::Python;
+    let pool = target.clone();
+    let lookup = &mut *index;
     let mut present: Box<dyn FnMut(&str) -> bool + '_> = match target {
         Target::External | Target::Opaque => return ImportCheck::Unchecked,
-        Target::Missing => return ImportCheck::Unresolved,
+        Target::Missing => {
+            let hint = hints::specifier(path, &edge.specifier, language);
+            return ImportCheck::Unresolved { hint };
+        }
         Target::Source(file) => {
-            Box::new(move |name| index.exports(&file).is_none_or(|e| e.has(name)))
+            Box::new(move |name| lookup.exports(&file).is_none_or(|e| e.has(name)))
         }
         Target::Package { dir, init } => Box::new(move |name| {
             let in_init = init
                 .as_deref()
-                .is_some_and(|f| index.exports(f).is_none_or(|e| e.has(name)));
+                .is_some_and(|f| lookup.exports(f).is_none_or(|e| e.has(name)));
             in_init || resolve::python_module(&dir.join(name)) != Target::Missing
         }),
     };
-    let missing = edge
+    let missing: Vec<usize> = edge
         .names
         .iter()
         .enumerate()
         .filter(|(_, n)| {
-            let name = match n.imported {
-                Imported::Default => "default",
-                Imported::Named(name) => arena.name(name),
-                Imported::Namespace | Imported::Module => return false,
-            };
-            !(python && is_module_attribute(name)) && !present(name)
+            imported_name(arena, n.imported)
+                .is_some_and(|name| !(python && is_module_attribute(name)) && !present(name))
         })
         .map(|(i, _)| i)
         .collect();
-    ImportCheck::Resolved { missing }
+    drop(present);
+    let importable = if missing.is_empty() {
+        Vec::new()
+    } else {
+        hints::importable(&pool, index)
+    };
+    let hints = missing
+        .iter()
+        .map(|&i| {
+            let name = edge
+                .names
+                .get(i)
+                .and_then(|n| imported_name(arena, n.imported))?;
+            let found = crate::similar::closest(name, importable.iter().map(String::as_str))?;
+            (name != "default").then(|| found.to_owned())
+        })
+        .collect();
+    ImportCheck::Resolved { missing, hints }
+}
+
+/// El nombre que se importa (`default` para el import por defecto); `None` si se importa el módulo
+/// entero.
+fn imported_name(arena: &ProjectArena, imported: Imported) -> Option<&str> {
+    match imported {
+        Imported::Default => Some("default"),
+        Imported::Named(name) => Some(arena.name(name)),
+        Imported::Namespace | Imported::Module => None,
+    }
 }

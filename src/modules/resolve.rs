@@ -12,12 +12,15 @@ pub enum Target {
     /// Archivo de código del que se pueden leer las exportaciones.
     Source(PathBuf),
     /// Paquete de Python: sus nombres son los de `init` (si lo hay) más sus submódulos.
-    Package { dir: PathBuf, init: Option<PathBuf> },
+    Package {
+        dir: PathBuf,
+        init: Option<PathBuf>,
+    },
     /// Existe, pero no es código analizable (JSON, CSS, imágenes, extensiones nativas, paquetes npm).
     Opaque,
 }
 
-const JS_EXTENSIONS: &[&str] = &[
+pub(super) const JS_EXTENSIONS: &[&str] = &[
     "ts", "tsx", "d.ts", "js", "jsx", "mjs", "cjs", "mts", "cts", "json",
 ];
 
@@ -78,7 +81,10 @@ pub fn python_module(path: &Path) -> Target {
     if regular {
         return package(path);
     }
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
     for extension in ["py", "pyi"] {
         let candidate = path.with_file_name(format!("{name}.{extension}"));
         if !name.is_empty() && candidate.is_file() {

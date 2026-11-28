@@ -30,9 +30,10 @@ impl Dialect {
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         Self {
-            jsx: !matches!(ext, "ts" | "mts" | "cts"),
+            jsx: !matches!(ext.as_str(), "ts" | "mts" | "cts"),
         }
     }
 }
@@ -57,6 +58,8 @@ enum Ctx {
         self_closing: bool,
     },
     JsxChildren,
+    /// `<` de los argumentos de tipo de una etiqueta (`<Lista<Fila> />`): su `>` vuelve a la etiqueta.
+    JsxTypeArgs,
 }
 
 struct JsLexer<'a> {
@@ -95,6 +98,7 @@ impl<'a> JsLexer<'a> {
             match self.stack.last().copied() {
                 Some(Ctx::JsxTag { closing, .. }) => self.jsx_tag_token(closing),
                 Some(Ctx::JsxChildren) => self.jsx_child_token(),
+                Some(Ctx::JsxTypeArgs) => self.jsx_type_arg_token(),
                 _ => self.token(),
             }
             if self.cur.offset() == before {
@@ -110,7 +114,7 @@ impl<'a> JsLexer<'a> {
         let open_jsx = self
             .stack
             .iter()
-            .any(|c| matches!(c, Ctx::JsxTag { .. } | Ctx::JsxChildren));
+            .any(|c| matches!(c, Ctx::JsxTag { .. } | Ctx::JsxChildren | Ctx::JsxTypeArgs));
         if open_jsx {
             self.out.errors.push(LexError {
                 kind: LexErrorKind::UnterminatedJsx,

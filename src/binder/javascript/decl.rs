@@ -147,7 +147,11 @@ fn param(b: &mut Binder, node: Node) {
 fn type_params(b: &mut Binder, node: Node) {
     for param in node.child_nodes() {
         if let Some(name) = tokens(param).filter(|t| t.kind == Ident).last() {
-            b.declare(name.range, SymbolKind::TypeParameter, SymbolFlags::default());
+            b.declare(
+                name.range,
+                SymbolKind::TypeParameter,
+                SymbolFlags::default(),
+            );
         }
         children(b, param);
     }
@@ -177,9 +181,12 @@ pub(super) fn class(b: &mut Binder, node: Node, declaration: bool) {
 
 /// `interface`, `type`, `enum` y `namespace`: el nombre va a la tabla del ámbito como un tipo.
 pub(super) fn type_declaration(b: &mut Binder, node: Node) {
-    let name = tokens(node)
-        .filter(|t| t.kind == Ident)
-        .find(|t| !matches!(b.text(t.range), "interface" | "type" | "namespace" | "module"));
+    let name = tokens(node).filter(|t| t.kind == Ident).find(|t| {
+        !matches!(
+            b.text(t.range),
+            "interface" | "type" | "namespace" | "module"
+        )
+    });
     let global = tokens(node).any(|t| b.text(t.range) == "global");
     if let Some(name) = name.filter(|_| !global) {
         b.declare(name.range, SymbolKind::Type, SymbolFlags::default());

@@ -55,6 +55,26 @@ impl<'a> Sig<'a> {
         self.close.get(i).copied().flatten()
     }
 
+    /// Tras el operador `i` viene un valor literal (`literal`, un negativo o `[]`, `{}`, `()` vacíos)
+    /// que cierra la expresión: `a ?? ''`, `x or []`. Es un valor por defecto, no una rama.
+    pub(super) fn literal_fallback(&self, i: usize, literal: fn(SyntaxKind, &str) -> bool) -> bool {
+        use SyntaxKind::{Colon, Comma, Float, Int, LBrace, LBracket, LParen, Minus};
+        use SyntaxKind::{LogicalNewline, RBrace, RBracket, RParen, Semicolon};
+        let j = i + 1;
+        let last = match self.kind(j) {
+            Some(Minus) if matches!(self.kind(j + 1), Some(Int | Float)) => j + 1,
+            Some(LBracket | LBrace | LParen) if self.close_of(j) == Some(j + 1) => j + 1,
+            Some(kind) if literal(kind, self.text(j)) => j,
+            _ => return false,
+        };
+        let next = last + 1;
+        match self.kind(next) {
+            None
+            | Some(RParen | RBracket | RBrace | Comma | Semicolon | Colon | LogicalNewline) => true,
+            Some(_) => self.between(last, next).contains('\n'),
+        }
+    }
+
     /// Rango desde el inicio del token `first` hasta el final del token `last`.
     pub(super) fn span(&self, first: usize, last: usize) -> TextRange {
         let start = self.tokens.get(first).map_or(0, |t| t.range.start);

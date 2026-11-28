@@ -94,6 +94,10 @@ pub(super) fn named_expr(p: &mut Parser) {
 }
 
 pub(super) fn expression(p: &mut Parser) -> Option<Completed> {
+    p.nested(Some, conditional)
+}
+
+fn conditional(p: &mut Parser) -> Option<Completed> {
     if p.at(KwLambda) {
         return Some(lambda(p));
     }
@@ -144,6 +148,10 @@ fn conjunction(p: &mut Parser) -> Option<Completed> {
 }
 
 fn inversion(p: &mut Parser) -> Option<Completed> {
+    p.nested(Some, inversion_inner)
+}
+
+fn inversion_inner(p: &mut Parser) -> Option<Completed> {
     if p.at(KwNot) {
         let m = p.start();
         p.bump();
@@ -198,6 +206,10 @@ pub(super) fn bitwise(p: &mut Parser, min: u8) -> Option<Completed> {
 }
 
 fn unary(p: &mut Parser) -> Option<Completed> {
+    p.nested(Some, unary_inner)
+}
+
+fn unary_inner(p: &mut Parser) -> Option<Completed> {
     if matches!(p.current(), Minus | Plus | Tilde) {
         let m = p.start();
         p.bump();

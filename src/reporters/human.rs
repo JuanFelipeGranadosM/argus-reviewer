@@ -101,6 +101,7 @@ mod tests {
                 message: "mensaje".into(),
                 agent_action: Some(AgentAction::new("fix", "arreglar")),
                 metric: 0,
+                items: Vec::new(),
             }],
         };
         report.finalize();

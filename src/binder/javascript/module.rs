@@ -69,7 +69,9 @@ fn imported_name(
     } else {
         Imported::Named(b.intern(&module_path(b, first.range))?)
     };
-    let local = parts.last().filter(|t| t.kind != String && t.kind != Star)?;
+    let local = parts
+        .last()
+        .filter(|t| t.kind != String && t.kind != Star)?;
     let at = if declare {
         b.declare(local.range, SymbolKind::Import, SymbolFlags::default())
     } else {

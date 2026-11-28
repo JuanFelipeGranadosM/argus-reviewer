@@ -80,7 +80,9 @@ fn kept_lines(ctx: &FileContext) -> HashSet<u32> {
         .iter()
         .filter(|c| {
             let text = c.text.to_ascii_lowercase();
-            let noqa = text.find("noqa").map(|at| text.get(at + 4..).unwrap_or_default());
+            let noqa = text
+                .find("noqa")
+                .map(|at| text.get(at + 4..).unwrap_or_default());
             let bare = noqa.is_some_and(|rest| !rest.trim_start().starts_with(':'));
             bare || (noqa.is_some() && text.contains("f401")) || text.contains("unused-import")
         })
@@ -165,7 +167,10 @@ fn mentioned_words<'a>(ctx: &FileContext<'a>) -> HashSet<&'a str> {
         .tokens
         .iter()
         .filter(|t| t.kind == SyntaxKind::Comment || (in_strings && t.kind == SyntaxKind::String))
-        .flat_map(|t| t.text(ctx.source).split(|c: char| !(c.is_alphanumeric() || c == '_')))
+        .flat_map(|t| {
+            t.text(ctx.source)
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        })
         .filter(|w| !w.is_empty())
         .collect()
 }
@@ -180,7 +185,14 @@ fn unused_imports(ctx: &FileContext, found: Vec<(u32, String)>, out: &mut Vec<Di
         }
     };
     let action = AgentAction::new("remove_unused_imports", instruction);
-    grouped(ctx, &UNUSED_IMPORT, found, ("import sin uso", "imports sin uso"), action, out);
+    grouped(
+        ctx,
+        &UNUSED_IMPORT,
+        found,
+        ("import sin uso", "imports sin uso"),
+        action,
+        out,
+    );
 }
 
 fn unused_variables(ctx: &FileContext, found: Vec<(u32, String)>, out: &mut Vec<Diagnostic>) {

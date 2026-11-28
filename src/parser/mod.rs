@@ -6,6 +6,7 @@
 //! nunca entra en pánico. Un presupuesto de pasos proporcional al número de tokens garantiza que
 //! termina aunque una regla de la gramática deje de avanzar.
 
+mod depth;
 mod javascript;
 mod python;
 
@@ -65,6 +66,7 @@ pub(crate) struct Parser<'t> {
     pub(crate) jsx: bool,
     /// En la inicialización de un `for`, donde `in` separa y no es un operador.
     pub(crate) no_in: bool,
+    depth: u32,
 }
 
 /// Estado al que [`Parser::rewind`] devuelve el parser tras un intento especulativo fallido.
@@ -97,9 +99,9 @@ impl<'t> Parser<'t> {
             typescript: false,
             jsx: false,
             no_in: false,
+            depth: 0,
         }
     }
-
     /// Tipo del token `n` posiciones por delante; `EndOfFile` al final o si se agotó el presupuesto.
     pub(crate) fn nth(&mut self, n: usize) -> SyntaxKind {
         self.steps += 1;

@@ -9,6 +9,10 @@ use super::{is_name, name, Parser};
 use crate::syntax::SyntaxKind::*;
 
 pub(super) fn type_(p: &mut Parser) {
+    p.nested(|_| (), conditional_type);
+}
+
+fn conditional_type(p: &mut Parser) {
     let m = p.start();
     non_conditional(p);
     if p.at(KwExtends) {

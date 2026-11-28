@@ -87,7 +87,10 @@ fn python_locals_closures_and_legb() {
     use ScopeKind::{Class, Function, Module};
     assert_eq!(symbol(&arena, file, "os", Module).reads, 1);
     assert_eq!(symbol(&arena, file, "system", Module).reads, 0);
-    assert_eq!(symbol(&arena, file, "calc", Module).kind, SymbolKind::Import);
+    assert_eq!(
+        symbol(&arena, file, "calc", Module).kind,
+        SymbolKind::Import
+    );
     assert_eq!(symbol(&arena, file, "x", Module).reads, 1);
     assert_eq!(symbol(&arena, file, "a", Function).reads, 1);
     let total = symbol(&arena, file, "total", Function);

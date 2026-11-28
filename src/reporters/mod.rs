@@ -68,11 +68,21 @@ pub struct Diagnostic {
     /// el modo incremental la usa para saber si un problema que ya existía ha empeorado.
     #[serde(skip)]
     pub metric: u32,
+    /// En un diagnóstico por archivo que enumera sitios, la identidad de cada uno (un import, un
+    /// nombre, el cuerpo de una duplicada). No se publica: el modo incremental la usa para que
+    /// cambiar un problema por otro distinto no pase por el que ya existía.
+    #[serde(skip)]
+    pub items: Vec<String>,
 }
 
 impl Diagnostic {
     pub fn with_metric(mut self, metric: u32) -> Self {
         self.metric = metric;
+        self
+    }
+
+    pub fn with_items(mut self, items: Vec<String>) -> Self {
+        self.items = items;
         self
     }
 }
@@ -90,6 +100,19 @@ pub struct Summary {
     /// Solo en `argus diff`: contra qué se comparó y cuántos problemas previos no se listan.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub incremental: Option<Incremental>,
+    /// Solo en `argus check`: la edición propuesta que se evaluó y si se deniega.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate: Option<GateSummary>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct GateSummary {
+    /// Ruta del archivo propuesto, relativa a la raíz del proyecto y con `/`.
+    pub path: String,
+    /// La edición introduce o empeora algún problema bloqueante.
+    pub blocked: bool,
+    /// Problemas que el archivo ya tenía y la edición no empeora: se cuentan, no se listan.
+    pub preexisting_issues: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]

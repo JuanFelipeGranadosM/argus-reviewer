@@ -3,7 +3,7 @@
 //! sueltos (nombre de la `def`, atributos, palabras clave de argumentos) solo cuentan donde declaran.
 
 mod defs;
-mod fstring;
+pub(crate) mod fstring;
 mod targets;
 
 use super::{tokens, Binder, PendingImport, Redirect};
