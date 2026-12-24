@@ -26,9 +26,19 @@ impl Fnv {
         }
     }
 
+    /// Un `\r\n` cuenta como `\n`: la huella de un literal multilínea no depende de los finales de
+    /// línea con los que git haya dejado el archivo.
     fn piece(&mut self, tag: u8, bytes: &[u8]) {
         self.write(&[tag]);
-        self.write(bytes);
+        for line in bytes.split_inclusive(|&b| b == b'\n') {
+            match line.strip_suffix(b"\r\n") {
+                Some(text) => {
+                    self.write(text);
+                    self.write(b"\n");
+                }
+                None => self.write(line),
+            }
+        }
         self.write(&[SEPARATOR]);
     }
 }

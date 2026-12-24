@@ -183,3 +183,48 @@ fn outside_a_repository_is_a_tool_failure() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
 }
+
+/// Un módulo largo con un callback anónimo de `branches` ramas tras `before` constantes.
+fn router(before: usize, branches: usize) -> String {
+    let constants = |prefix: &str, count: usize| -> String {
+        (0..count)
+            .map(|i| format!("const {prefix}{i} = {i};\n"))
+            .collect()
+    };
+    let body: String = (0..branches)
+        .map(|i| format!("  if (req.q{i}) {{ total += {i}; }}\n"))
+        .collect();
+    format!(
+        "{}router.get('/a', (req, res) => {{\n  let total = 0;\n{body}  res.json(total);\n}});\n{}",
+        constants("a", before),
+        constants("z", 600)
+    )
+}
+
+/// Con `core.autocrlf` la base sale de git en LF y el árbol de trabajo está en CRLF (así queda un
+/// `git worktree add` en Windows): la función anónima movida y recortada sigue siendo la de la base.
+#[test]
+fn crlf_working_copy_pairs_anonymous_functions_with_an_lf_base() {
+    let root = repo("diff_crlf");
+    git(&root, &["config", "core.autocrlf", "true"]);
+    write(&root, "src/router.js", &router(5, 70));
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "router"]);
+    for ending in ["\r\n", "\n"] {
+        write(
+            &root,
+            "src/router.js",
+            &router(20, 55).replace('\n', ending),
+        );
+        let (code, json) = argus_diff(&root, &[]);
+        assert_eq!(code, Some(0), "{ending:?}: {json}");
+        assert_eq!(json["summary"]["incremental"]["preexisting_issues"], 2);
+    }
+    write(
+        &root,
+        "src/router.js",
+        &router(20, 75).replace('\n', "\r\n"),
+    );
+    let (code, json) = argus_diff(&root, &[]);
+    assert_eq!(code, Some(1), "empeorar sigue bloqueando: {json}");
+}

@@ -357,3 +357,27 @@ fn an_existing_duplicate_that_is_not_touched_does_not_block() {
     .unwrap();
     assert_eq!(gate_with(&root, "b.py", &proposed, &config).preexisting, 1);
 }
+
+/// El archivo del disco en CRLF y la propuesta en LF (un `Write` en un árbol con `core.autocrlf`): la
+/// función anónima que se mueve y recorta sigue siendo la de antes.
+#[test]
+fn a_lf_write_over_a_crlf_file_keeps_the_previous_problems() {
+    let router = |before: usize, lines: usize| {
+        let body: String = (0..lines).map(|i| format!("  total += {i};\n")).collect();
+        let constants = |prefix: &str, count: usize| -> String {
+            (0..count)
+                .map(|i| format!("const {prefix}{i} = {i};\n"))
+                .collect()
+        };
+        format!(
+            "{}router.get('/a', (req, res) => {{\n  let total = 0;\n{body}  res.json(total);\n}});\n{}",
+            constants("a", before),
+            constants("z", 600)
+        )
+    };
+    let current = router(5, 70).replace('\n', "\r\n");
+    let root = project("gate_crlf_base", &[("src/router.js", &current)]);
+    let verdict = gate(&root, "src/router.js", &router(10, 60));
+    assert!(!verdict.blocked, "{:?}", ids(&verdict));
+    assert_eq!(verdict.preexisting, 2);
+}
