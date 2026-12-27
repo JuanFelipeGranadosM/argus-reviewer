@@ -14,7 +14,10 @@ const COUNT: usize = 6;
 /// El recuadro final, terminado en salto de línea.
 pub fn summary(report: &Report, elapsed: Duration, color: bool) -> String {
     let totals = &report.summary;
+    let nothing = totals.files_scanned == 0 && report.diagnostics.is_empty();
     let (verdict, code) = match (totals.blocking_issues, totals.warnings) {
+        _ if nothing && totals.incremental.is_some() => ("[ -- ] Sin cambios que analizar", YELLOW),
+        _ if nothing => ("[ -- ] Nada que analizar: ni Python ni JS/TS", YELLOW),
         (0, 0) => ("[ OK ] Sin problemas", GREEN),
         (0, _) => ("[ OK ] Sin errores, con avisos", YELLOW),
         _ => ("[ XX ] BLOQUEADO", RED),
@@ -82,7 +85,7 @@ fn chart(name: &str, count: usize, most: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reporters::Diagnostic;
+    use crate::reporters::{Diagnostic, Incremental};
 
     fn report(rules: &[(&'static str, Severity, usize)]) -> Report {
         let mut report = Report::default();
@@ -125,9 +128,22 @@ mod tests {
 
     #[test]
     fn the_verdict_follows_the_blocking_issues() {
-        let clean = summary(&report(&[]), Duration::ZERO, false);
+        let mut empty = report(&[]);
+        empty.summary.files_scanned = 1;
+        let clean = summary(&empty, Duration::ZERO, false);
         assert!(clean.contains("Sin problemas"), "{clean}");
         let warned = report(&[("unused-import", Severity::Warning, 2)]);
         assert!(summary(&warned, Duration::ZERO, false).contains("con avisos"));
+    }
+
+    #[test]
+    fn a_scan_that_reads_nothing_is_not_ok() {
+        let mut nothing = report(&[]);
+        let text = summary(&nothing, Duration::ZERO, false);
+        assert!(text.contains("Nada que analizar"), "{text}");
+        assert!(!text.contains("OK"), "{text}");
+        nothing.summary.incremental = Some(Incremental::default());
+        let text = summary(&nothing, Duration::ZERO, false);
+        assert!(text.contains("Sin cambios que analizar"), "{text}");
     }
 }

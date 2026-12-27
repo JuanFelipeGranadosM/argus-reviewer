@@ -167,6 +167,7 @@ impl Board {
         }
         match self.totals {
             _ if self.checked.is_none() => (DIM, "[ .. ] Primera revisión".to_owned()),
+            [0, 0, 0, 0] => (DIM, "[ -- ] Sin cambios de Python ni JS/TS".to_owned()),
             [0, 0, 0, _] => (GREEN, "[ OK ] Tus cambios no añaden problemas".to_owned()),
             [0, ..] => (YELLOW, format!("[ OK ] {}", counts(self.totals))),
             _ => (RED, format!("[ XX ] {}", counts(self.totals))),
