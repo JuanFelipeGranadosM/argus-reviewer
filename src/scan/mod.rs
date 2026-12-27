@@ -7,6 +7,7 @@ pub(crate) mod history;
 mod incremental;
 pub(crate) mod moves;
 pub(crate) mod renames;
+mod request;
 pub(crate) mod walk;
 
 use std::fs;
@@ -18,6 +19,7 @@ use crate::config::Config;
 use crate::git::GitError;
 use crate::lexer::lex_file;
 use crate::modules::{self, ModuleIndex};
+use crate::progress::{Phase, Progress};
 use crate::reporters::{Diagnostic, Report};
 use crate::rules::{self, FileContext, UNREADABLE_FILE};
 
@@ -48,36 +50,44 @@ pub enum ScanError {
 }
 
 pub(crate) use generated::looks_generated;
-pub use incremental::{diff, diff_turn};
+pub use incremental::{diff, diff_turn, diff_with};
 
 pub fn scan(root: &Path, config: &Config) -> Result<Report, ScanError> {
+    scan_with(root, config, &Progress::default())
+}
+
+/// [`scan`] que va anotando su avance en `progress`.
+pub fn scan_with(root: &Path, config: &Config, progress: &Progress) -> Result<Report, ScanError> {
     if !root.exists() {
         return Err(ScanError::NotFound(root.to_path_buf()));
     }
     let mut report = Report::default();
-    let files = walk::collect(root, &config.general.all_excludes())?;
+    progress.start(Phase::Walk, 0);
+    let mut files = walk::collect(root, &config.general.all_excludes())?;
     let mut index = ModuleIndex::new(python_files(&files));
     let mut found = CloneIndex::new();
     let mut dup = Clones::Collect(&mut found);
+    files.retain(|p| Language::from_path(p).is_some_and(|l| language_enabled(config, l)));
+    progress.start(Phase::Analyze, files.len());
     for path in files {
         let Some(language) = Language::from_path(&path) else {
             continue;
         };
-        if !language_enabled(config, language) {
-            continue;
-        }
         let display = walk::display_path(root, &path);
         match analyze(&path, &display, language, config, &mut index, &mut dup) {
             Outcome::Analyzed(diagnostics) => {
                 report.summary.files_scanned += 1;
+                progress.found(&diagnostics);
                 report.diagnostics.extend(diagnostics);
             }
             Outcome::Generated => report.summary.files_generated += 1,
         }
+        progress.tick(&display);
     }
-    report
-        .diagnostics
-        .extend(rules::project_duplicates(&found, config));
+    progress.start(Phase::Clones, 0);
+    let duplicates = rules::project_duplicates(&found, config);
+    progress.found(&duplicates);
+    report.diagnostics.extend(duplicates);
     report.finalize();
     Ok(report)
 }
@@ -86,17 +96,24 @@ pub fn scan(root: &Path, config: &Config) -> Result<Report, ScanError> {
 /// relativas a `root`.
 pub fn clone_index(root: &Path, config: &Config) -> Result<CloneIndex, ScanError> {
     let files = walk::collect(root, &config.general.all_excludes())?;
-    Ok(index_clones(root, &files, config))
+    Ok(index_clones(root, &files, config, &Progress::default()))
 }
 
-pub(crate) fn index_clones(root: &Path, files: &[PathBuf], config: &Config) -> CloneIndex {
-    CloneIndex::build_cached(
-        root,
-        files.iter().filter_map(|path| {
+pub(crate) fn index_clones(
+    root: &Path,
+    files: &[PathBuf],
+    config: &Config,
+    progress: &Progress,
+) -> CloneIndex {
+    let files: Vec<(&PathBuf, String)> = files
+        .iter()
+        .filter_map(|path| {
             let language = Language::from_path(path)?;
             language_enabled(config, language).then(|| (path, walk::display_path(root, path)))
-        }),
-    )
+        })
+        .collect();
+    progress.start(Phase::Index, files.len());
+    CloneIndex::build_cached(root, files, progress)
 }
 
 pub(crate) fn python_files(files: &[PathBuf]) -> Vec<PathBuf> {

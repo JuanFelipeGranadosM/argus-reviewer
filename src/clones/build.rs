@@ -12,6 +12,7 @@ use super::cache::{Cache, Entry, Stamp};
 use super::{fingerprints, indexable, CloneIndex, Unit};
 use crate::arena::Language;
 use crate::lexer::lex_file;
+use crate::progress::Progress;
 use crate::scan::looks_generated;
 
 const MAX_THREADS: usize = 16;
@@ -31,7 +32,11 @@ impl CloneIndex {
     /// un lenguaje desconocido: tampoco se analizan en `argus scan`.
     pub fn build<P: AsRef<Path> + Sync>(files: impl IntoIterator<Item = (P, String)>) -> Self {
         let files: Vec<(P, String)> = files.into_iter().collect();
-        let slots = resolve(&files, None);
+        Self::fresh(&files, &Progress::default())
+    }
+
+    fn fresh<P: AsRef<Path> + Sync>(files: &[(P, String)], progress: &Progress) -> Self {
+        let slots = resolve(files, None, progress);
         let mut index = Self::new();
         for ((_, display), slot) in files.iter().zip(slots) {
             if let Slot::Fresh(_, units) = slot {
@@ -42,16 +47,17 @@ impl CloneIndex {
     }
 
     /// Como [`CloneIndex::build`], pero reutiliza las huellas de la caché en disco de `root` cuando
-    /// está activa ([`super::cache::enable`]) y la actualiza con lo que haya cambiado.
+    /// está activa ([`super::cache::enable`]) y la actualiza con lo que haya cambiado. Anota cada archivo
+    /// en `progress`.
     pub fn build_cached<P: AsRef<Path> + Sync>(
         root: &Path,
-        files: impl IntoIterator<Item = (P, String)>,
+        files: Vec<(P, String)>,
+        progress: &Progress,
     ) -> Self {
         let Some(mut cache) = Cache::open(root) else {
-            return Self::build(files);
+            return Self::fresh(&files, progress);
         };
-        let files: Vec<(P, String)> = files.into_iter().collect();
-        let slots = resolve(&files, Some(&cache));
+        let slots = resolve(&files, Some(&cache), progress);
         let mut index = Self::new();
         let mut kept = BTreeMap::new();
         let mut dirty = false;
@@ -81,7 +87,11 @@ impl CloneIndex {
 }
 
 /// Un [`Slot`] por archivo, en el mismo orden que `files`.
-fn resolve<P: AsRef<Path> + Sync>(files: &[(P, String)], cache: Option<&Cache>) -> Vec<Slot> {
+fn resolve<P: AsRef<Path> + Sync>(
+    files: &[(P, String)],
+    cache: Option<&Cache>,
+    progress: &Progress,
+) -> Vec<Slot> {
     let threads = thread::available_parallelism()
         .map_or(1, NonZeroUsize::get)
         .clamp(1, MAX_THREADS);
@@ -92,7 +102,11 @@ fn resolve<P: AsRef<Path> + Sync>(files: &[(P, String)], cache: Option<&Cache>) 
             .map(|part| {
                 let handle = scope.spawn(move || {
                     part.iter()
-                        .map(|(path, display)| slot(path.as_ref(), display, cache))
+                        .map(|(path, display)| {
+                            let slot = slot(path.as_ref(), display, cache);
+                            progress.tick(display);
+                            slot
+                        })
                         .collect::<Vec<Slot>>()
                 });
                 (part.len(), handle)

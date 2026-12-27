@@ -725,3 +725,56 @@ instrucciones de DUP-001 según dónde está el original.
 Efecto en los corpus frente a la primera tanda: GO-SUPPLY pasa de 401 a 405 bloqueantes, GO-Asset de
 209 a 212 y la stdlib de 1563 a 1364. Todo lo nuevo es BLOAT-001/002 en el límite. Nueve DUP-001 de
 GO-SUPPLY piden ahora exportar el original.
+
+### Funciones homónimas en un mismo archivo
+
+Solo la clase cualifica el nombre de una función, así que un archivo puede tener muchas homónimas: el
+`handleSubmit` de cada componente o el `cell` de cada columna. La identidad de la ronda 6 emparejaba cada una
+con la homónima más pequeña de la base, y al tocar cualquier otra línea sus problemas previos salían como
+nuevos (BLOAT-002/004 y, con las parejas cambiadas, DUP-001).
+
+- **Entre homónimas decide el contenido**: primero el mismo texto o la mayoría de las líneas sin tocar,
+  después alguna línea conservada y, sin otra pista, el orden en el archivo (`Pairs::homonyms`).
+- **Reparto global**: las parejas se asignan de mayor a menor puntuación entre todas las funciones, no
+  función a función, para que una no se quede con la que corresponde mejor a otra posterior.
+
+La excusa no cambia: sigue exigiendo la misma regla con una métrica igual o mayor en la función de la base. En
+JFLEETPRO, tres rangos de commits pasan de 3, 6 y 12 problemas nuevos a 0, 1 y 7, sin ninguno añadido.
+
+## D20 — Binarios de Windows compilados en la CI y firmados con SignPath
+Smart App Control bloquea ejecutables sin firma ni reputación, y el veredicto va por archivo: una copia
+idéntica de un `argus.exe` que funciona puede quedar bloqueada. Firmar el binario que se distribuye es la salida
+compatible con esa protección. No resuelve la compilación local (`rustc`, `rustfmt` y los tests siguen sin firma).
+
+- **Sin crates ni `build.rs`.** Los metadatos de versión que exige SignPath salen de
+  `empaquetado/windows/argus.rc`, compilado con el `rc.exe` del SDK solo en `release.yml` y enlazado con
+  `cargo rustc -- -C link-arg`. La compilación normal no cambia.
+- **Una sola fuente de versión.** La etiqueta, el recurso y la política de SignPath usan la de `Cargo.toml`; si
+  la etiqueta no coincide, la release falla.
+- **Firma opcional, nunca a medias.** Sin `SIGNPATH_ORGANIZATION_ID` sale un zip marcado `sin-firma`; si la
+  firma está configurada y falla, no se publica nada. La release se crea siempre como borrador.
+- **Acción fijada por commit.** El paso que recibe el token de firma no sigue una etiqueta móvil.
+
+## D21 — Consola de progreso en stderr
+`scan` y `diff` tardan varios segundos en un proyecto grande y no decían nada hasta el final.
+
+- **El análisis no dibuja.** Solo actualiza contadores (`progress::Progress`); un hilo aparte los lee cada 100 ms
+  (`console::Live`). El informe y su orden no dependen de que alguien mire.
+- **Solo stderr.** stdout, y con él el JSON del contrato, es idéntico byte a byte con cualquier `--progress`.
+  Los hooks y `check` no muestran progreso.
+- **Tres modos sin crates nuevas**: panel ANSI, una línea reescrita con `\r` si la terminal de Windows no se
+  identifica (activar ANSI allí exige `unsafe`) y una línea por etapa si no hay terminal.
+- **Dibujo en ASCII**, para que quede alineado con cualquier tipografía. Una auditoría de menos de 250 ms no llega
+  a dibujar el panel: solo parpadearía.
+
+## D22 — `argus watch`: el `diff` en tiempo real
+La puerta solo ve lo que escribe el agente. Lo que edita una persona no lo revisaba nadie hasta lanzar un comando.
+
+- **Repite `argus diff`**, sin reglas ni criterio propios: lo que muestra es lo mismo que diría el comando.
+- **Sondeo de fechas, sin crates ni git.** Arrancar git en cada vuelta cuesta unos 450 ms en Windows. Se miran la
+  fecha y el tamaño de los archivos, las carpetas, el `.argus.toml` y el `HEAD`. Cada 15 vueltas se recorre todo,
+  porque un archivo en una carpeta que no tenía código no cambia ninguna fecha conocida.
+- **Un commit no resuelve problemas.** Si cambia la base, lo que desaparece ya no está pendiente, pero no se anuncia
+  como resuelto.
+- **Un fallo no lo cierra**, salvo en la primera revisión: puede ser un `.argus.toml` a medio escribir.
+- **Usa la caché de clones** en disco, como la puerta.

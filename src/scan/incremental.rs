@@ -10,6 +10,7 @@ use super::baseline::Version;
 use super::dependents::{self, Candidate};
 use super::history::{split_with, History, Shared};
 use super::renames;
+use super::request::{in_scope, open, File, Request};
 use super::{
     analyze, analyze_source, index_clones, language_enabled, python_files, walk, Clones, Outcome,
     ScanError,
@@ -18,12 +19,24 @@ use crate::arena::Language;
 use crate::clones::{self, CloneIndex};
 use crate::config::Config;
 use crate::gate::canonicalize_lenient;
-use crate::git::{Change, Repo};
+use crate::git::Repo;
 use crate::modules::ModuleIndex;
+use crate::progress::{Phase, Progress};
 use crate::reporters::{Diagnostic, Incremental, Report};
 
 /// `argus diff` de lo que cambió bajo `root` desde el ancestro común de `base` y `HEAD`.
 pub fn diff(root: &Path, config: &Config, base: &str) -> Result<Report, ScanError> {
+    diff_with(root, config, base, &Progress::default())
+}
+
+/// [`diff`] que va anotando su avance en `progress`.
+pub fn diff_with(
+    root: &Path,
+    config: &Config,
+    base: &str,
+    progress: &Progress,
+) -> Result<Report, ScanError> {
+    progress.start(Phase::Git, 0);
     let (scope, repo) = open(root)?;
     let base_commit = repo.merge_base(base)?;
     let request = Request {
@@ -34,7 +47,7 @@ pub fn diff(root: &Path, config: &Config, base: &str) -> Result<Report, ScanErro
         gate: false,
         only: None,
     };
-    run(&request, config)
+    run(&request, config, progress)
 }
 
 /// El `Stop`: con el alcance de la puerta ([`walk::excluded_for_gate`]), frente a `base` tal cual (el
@@ -67,63 +80,12 @@ pub fn diff_turn(
         gate: true,
         only,
     };
-    run(&request, config)
+    run(&request, config, &Progress::default())
 }
 
-fn open(root: &Path) -> Result<(PathBuf, Repo), ScanError> {
-    let scope = fs::canonicalize(root).map_err(|_| ScanError::NotFound(root.to_path_buf()))?;
-    let dir = if scope.is_file() {
-        scope.parent().unwrap_or(&scope)
-    } else {
-        &scope
-    };
-    let repo = Repo::discover(dir)?;
-    Ok((scope, repo))
-}
-
-/// Qué se compara: la carpeta, la revisión pedida y su commit, si con el alcance de la puerta y, en un
-/// turno, los archivos (relativos a la raíz del repositorio) a los que se limita.
-struct Request {
-    scope: PathBuf,
-    repo: Repo,
-    base: String,
-    base_commit: String,
-    gate: bool,
-    only: Option<Vec<String>>,
-}
-
-impl Request {
-    fn wanted(&self, path: &str) -> bool {
-        self.only
-            .as_ref()
-            .is_none_or(|only| only.iter().any(|p| p == path))
-    }
-
-    fn walk(&self, dir: &Path, config: &Config) -> Result<Vec<PathBuf>, ScanError> {
-        if self.gate {
-            walk::collect_for_gate(dir, &config.general.exclude)
-        } else {
-            walk::collect(dir, &config.general.all_excludes())
-        }
-    }
-
-    fn excluded(&self, display: &str, config: &Config) -> bool {
-        if self.gate {
-            walk::excluded_for_gate(display, &config.general.exclude)
-        } else {
-            walk::excluded_path(display, &config.general.all_excludes())
-        }
-    }
-}
-
-fn run(request: &Request, config: &Config) -> Result<Report, ScanError> {
+fn run(request: &Request, config: &Config, progress: &Progress) -> Result<Report, ScanError> {
     let (repo, base_commit) = (&request.repo, request.base_commit.as_str());
     let scope = request.scope.as_path();
-    let dir = if scope.is_file() {
-        scope.parent().unwrap_or(scope)
-    } else {
-        scope
-    };
     let mut report = Report::default();
     let mut incremental = Incremental {
         base: request.base.clone(),
@@ -143,9 +105,10 @@ fn run(request: &Request, config: &Config) -> Result<Report, ScanError> {
         .filter_map(|f| f.change.base_path.as_deref())
         .collect();
     let base_texts = repo.read_all(base_commit, &old_paths)?;
-    let project = request.walk(dir, config)?;
+    progress.start(Phase::Walk, 0);
+    let project = request.walk(config)?;
     let mut index = ModuleIndex::new(python_files(&project));
-    let mut found = index_clones(scope, &project, config);
+    let mut found = index_clones(scope, &project, config, progress);
     for file in &files {
         let base = file.change.base_path.as_deref();
         let text = base.and_then(|old| base_texts.get(old));
@@ -159,7 +122,9 @@ fn run(request: &Request, config: &Config) -> Result<Report, ScanError> {
         base_texts: &base_texts,
         config,
         clones: &found,
+        progress,
     };
+    progress.start(Phase::Analyze, files.len());
     audit_all(&files, &context, &mut index, &mut report, &mut incremental);
     let mut removed = repo.removed(base_commit)?;
     removed.retain(|path| request.wanted(path));
@@ -168,7 +133,9 @@ fn run(request: &Request, config: &Config) -> Result<Report, ScanError> {
         base_texts: &base_texts,
         removed,
     };
+    progress.start(Phase::Importers, 0);
     let broken = importers(repo, scope, &changes, &project, config, &mut index);
+    progress.found(&broken);
     report.diagnostics.extend(broken);
     report.summary.incremental = Some(incremental);
     report.finalize();
@@ -181,6 +148,7 @@ struct Context<'a> {
     base_texts: &'a BTreeMap<String, String>,
     config: &'a Config,
     clones: &'a CloneIndex,
+    progress: &'a Progress,
 }
 
 /// Audita cada archivo cambiado frente a su base y a la historia del commit base ([`History`]) y
@@ -194,6 +162,7 @@ fn audit_all(
 ) {
     let mut shared = Shared::default();
     for file in files {
+        ctx.progress.tick(&file.display);
         incremental.files_changed += 1;
         let change = &file.change;
         let base_text = change
@@ -217,6 +186,7 @@ fn audit_all(
         };
         report.summary.files_scanned += 1;
         incremental.preexisting_issues += preexisting;
+        ctx.progress.found(&fresh);
         report.diagnostics.extend(fresh);
     }
 }
@@ -294,34 +264,6 @@ fn importers(
         })
         .collect();
     dependents::broken_importers(&candidates, &affected, config, index)
-}
-
-/// Un archivo cambiado que se audita.
-struct File {
-    change: Change,
-    path: PathBuf,
-    display: String,
-    language: Language,
-}
-
-/// El cambio, si cae bajo la carpeta pedida, sigue existiendo, no está excluido y es de un lenguaje
-/// conocido.
-fn in_scope(request: &Request, change: Change, config: &Config) -> Option<File> {
-    let path = fs::canonicalize(request.repo.root().join(&change.path)).ok()?;
-    if !path.starts_with(&request.scope) || !path.is_file() {
-        return None;
-    }
-    let display = walk::display_path(&request.scope, &path);
-    if request.excluded(&display, config) {
-        return None;
-    }
-    let language = Language::from_path(&path)?;
-    Some(File {
-        change,
-        path,
-        display,
-        language,
-    })
 }
 
 /// Diagnósticos de la versión base del archivo, analizada con la misma ruta y configuración. Sus
