@@ -93,6 +93,7 @@ fn scan_reports_each_rule_once_per_file() {
             ("soup.py", "ARGUS-SOUP-001", 1),
             ("soup.py", "ARGUS-DEAD-001", 2),
             ("soup.py", "ARGUS-TYPE-003", 4),
+            ("soup.py", "ARGUS-SOUP-002", 5),
             ("web/view.tsx", "ARGUS-TYPE-001", 1),
         ]
     );

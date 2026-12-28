@@ -778,3 +778,61 @@ La puerta solo ve lo que escribe el agente. Lo que edita una persona no lo revis
   como resuelto.
 - **Un fallo no lo cierra**, salvo en la primera revisión: puede ser un `.argus.toml` a medio escribir.
 - **Usa la caché de clones** en disco, como la puerta.
+
+## D23 — Código que una persona pueda explicar
+Quien usa un agente tiene que exponer y defender después lo que el agente escribió. El código que cumple
+los presupuestos puede seguir siendo difícil de explicar: `if` en pirámide, atajos comprimidos en una línea
+y comentarios que repiten el código. Cuatro sugerencias lo señalan, todas sobre el CST (D17) y solo en
+archivos sin errores de sintaxis:
+- `ARGUS-STYLE-003`: un `if` que solo elige entre `true` y `false`. La sustitución conserva el valor: si la
+  condición puede no ser booleana, la envuelve en `Boolean(...)` o `bool(...)`. En Python una comparación se
+  da por booleana. Se calla con comentarios dentro, si no cabe en una línea y en el último `if` de una serie
+  de salidas tempranas, que sigue el patrón de los anteriores.
+- `ARGUS-STYLE-004`: tres o más `if` anidados. Un nivel cuenta solo si invertirlo no cambia nada: su `else`
+  es una única salida, o no tiene `else` y nada se ejecuta después en la función o en la vuelta del bucle.
+  `a < b` se niega como `!(a < b)`, no como `a >= b`, por `NaN`.
+- `ARGUS-STYLE-005`: líneas que juntan demasiados pasos. Solo cuenta lo que comparte línea: el mismo
+  ternario anidado repartido en varias se lee paso a paso.
+- `ARGUS-SOUP-002`: empieza por un verbo que la línea ya expresa y todas sus demás palabras están en ella.
+  Una palabra de más lo salva. `SOUP-001` mide la proporción del archivo; esta señala cada comentario.
+
+No hay regla contra nombres genéricos (`data`, `item`): a menudo son correctos. Tampoco se ha retirado
+`STYLE-002`: lo que propone tiene como mucho dos callbacks; quien prefiera el bucle la apaga en `[rules]`.
+
+Las sugerencias no llegan al agente por la puerta, que solo habla de lo que bloquea. Por eso el hook
+`session` le pide escribir así desde el principio, y un proyecto puede exigirlo con
+`"ARGUS-STYLE-005" = "error"`: la deuda previa no bloquea (D14).
+
+Validación (sitios marcados):
+
+| Código | Archivos | STYLE-003 | STYLE-004 | STYLE-005 | SOUP-002 |
+|---|---|---|---|---|---|
+| Stdlib de CPython 3.14 | 719 | 12 | 7 | 10 | 20 |
+| ESLint, Express y PostCSS (`lib`) | 446 | 7 | 5 | 0 | 11 |
+| Ghost 3.40 (`core`, 2020) | 794 | 6 | 2 | 2 | 9 |
+| proshop_mern (2020) | 61 | 0 | 0 | 0 | 0 |
+| JFLEETPRO | 2181 | 1 | 4 | 1126 | 24 |
+| GO-Asset | 323 | 0 | 0 | 925 | 0 |
+
+Líneas densas por cada mil líneas de código: proshop_mern 0; Ghost 0,04; JFLEETPRO 2,4; GO-Asset 24,4.
+
+## D24 — La historia del código va en el commit
+Un comentario que cuenta cómo era antes el código obliga a explicar dos versiones: la que se lee y otra que
+ya no existe. `ARGUS-SOUP-003` (sugerencia) lo señala. No pide borrar el comentario entero: pide dejar lo que
+explica el código de ahora y, si el pasado encierra una advertencia, escribirla en presente («No hacer X:
+provoca Y»), porque esa advertencia sí ayuda a quien venga después.
+
+Solo se marcan frases sin otra lectura:
+- «Antes» o «que antes» seguido de un verbo en pasado. `Antes de guardar` y `Antes se valida` son orden de
+  ejecución, no historia.
+- «Se quitó», «Se eliminó», «Se corrigió»... al empezar una frase.
+- Un traslado con su ruta: `Extraído de routes/variables.js`, `moved to src/index.css`.
+- En inglés, `this used to` y `Previously,`.
+
+Quedan fuera a propósito «ya no», «no longer» y «se movió» (también describen lo que pasa al ejecutar) y las
+decisiones con autor y fecha, como `(usuario, 2026-11-27: ...)`: dan el motivo del código. Tampoco se leen
+las docstrings de Python.
+
+Validación (frases marcadas): stdlib de CPython 7 en 719 archivos; ESLint, Express y PostCSS 1 en 446;
+Ghost 1 en 794; GO-Asset 3 en 323; JFLEETPRO 328 en 2181. Leídas en contexto 45 al azar de JFLEETPRO y
+todas las de CPython y GO-Asset, todas cuentan historia.

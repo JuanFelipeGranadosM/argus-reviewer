@@ -129,6 +129,11 @@ archivo tampoco cuenta los imports. Una receta para adoptarlo en un proyecto exi
 | `ARGUS-IDIOM-005` | `lambda-assignment` | sugerencia | Python: `nombre = lambda ...` en lugar de `def` (PEP 8) |
 | `ARGUS-STYLE-001` | `naming-inconsistency` | sugerencia | Función cuyo nombre no sigue la convención del archivo o la fijada en `[style]` |
 | `ARGUS-STYLE-002` | `accumulator-loop` | sugerencia | Bucle que solo llena una colección; trae escrita la comprensión o el `map`/`filter` equivalente (D16) |
+| `ARGUS-STYLE-003` | `boolean-return` | sugerencia | `if (c) return true; else return false;`; trae escrito el `return` con la condición (D23) |
+| `ARGUS-STYLE-004` | `nested-ifs` | sugerencia | Tres o más `if` anidados que se pueden invertir; trae escrita cada salida temprana (D23) |
+| `ARGUS-STYLE-005` | `dense-line` | sugerencia | Línea que junta demasiados pasos: un ternario dentro de otro, o más de dos sentencias, callbacks o bucles de comprensión (D23) |
+| `ARGUS-SOUP-002` | `echo-comment` | sugerencia | Comentario que solo repite la línea siguiente (D23) |
+| `ARGUS-SOUP-003` | `history-comment` | sugerencia | Comentario que cuenta cómo era antes el código (`Antes se copiaba…`, `Extracted from index.js`) en lugar de explicar el de ahora (D24) |
 | `ARGUS-DEAD-001` | `unused-import` | aviso | Import que nada lee (no en `__init__.py`, ni reexportado por otro archivo, ni con `# noqa`) |
 | `ARGUS-DEAD-002` | `unused-variable` | aviso | Declaración local que se escribe y nunca se lee (no desempaquetados ni nombres con `_`) |
 | `ARGUS-IMPORT-001` | `unresolved-import` | error | Import relativo que no lleva a ningún archivo |
