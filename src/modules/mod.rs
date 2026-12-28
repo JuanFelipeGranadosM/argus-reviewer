@@ -36,6 +36,7 @@ pub enum ImportCheck {
 pub struct FileSemantic {
     pub arena: ProjectArena,
     pub file: FileId,
+    pub cst: Cst,
     /// El parser no encontró errores: con errores, un uso perdido en un nodo roto haría parecer
     /// muerto un símbolo vivo.
     pub clean: bool,
@@ -86,6 +87,7 @@ pub fn analyze(
     Some(FileSemantic {
         arena,
         file,
+        cst: parsed.cst,
         clean: parsed.errors.is_empty() && lexed.errors.is_empty(),
         imports,
         reexported,

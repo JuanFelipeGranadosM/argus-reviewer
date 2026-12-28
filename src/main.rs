@@ -1,17 +1,22 @@
+mod audit;
+mod tokens;
+mod vigil;
+
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
-use argus_reviewer::arena::Language;
 use argus_reviewer::clones::cache;
 use argus_reviewer::config::Config;
+use argus_reviewer::console::Choice;
 use argus_reviewer::context::{self, context};
 use argus_reviewer::gate::{self, Proposal};
 use argus_reviewer::hooks::claude;
-use argus_reviewer::lexer::lex_file;
 use argus_reviewer::reporters::{agent, human, Report};
-use argus_reviewer::scan::{diff, scan};
 use clap::{Parser, Subcommand, ValueEnum};
+
+use audit::Audit;
 
 /// Código de salida: 0 sin errores bloqueantes, 1 con errores bloqueantes, 2 fallo de la herramienta.
 const EXIT_BLOCKING: u8 = 1;
@@ -39,6 +44,9 @@ enum Command {
         /// Archivo de configuración; por defecto el `.argus.toml` más cercano a `<path>`.
         #[arg(long)]
         config: Option<PathBuf>,
+        /// Avance y resumen por stderr; `auto` los muestra solo en una terminal.
+        #[arg(long, value_enum, default_value_t = Choice::Auto)]
+        progress: Choice,
     },
     /// Audita solo lo que cambió desde `--base` (por defecto `HEAD`: lo pendiente de commit) y lista
     /// solo los problemas nuevos o empeorados. Sale con código 1 si alguno es bloqueante.
@@ -50,6 +58,22 @@ enum Command {
         base: String,
         #[arg(long, value_enum, default_value_t = Format::Human)]
         format: Format,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Avance y resumen por stderr; `auto` los muestra solo en una terminal.
+        #[arg(long, value_enum, default_value_t = Choice::Auto)]
+        progress: Choice,
+    },
+    /// Se queda abierto y repite `diff` cada vez que se guarda un archivo: muestra qué problemas
+    /// aparecen y cuáles se resuelven. Se cierra con Ctrl+C.
+    Watch {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        #[arg(long, default_value = "HEAD")]
+        base: String,
+        /// Segundos entre dos comprobaciones.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..=60))]
+        interval: u64,
         #[arg(long)]
         config: Option<PathBuf>,
     },
@@ -141,13 +165,36 @@ fn run() -> ExitCode {
             path,
             format,
             config,
-        } => run_scan(&path, format, config.as_deref(), None),
+            progress,
+        } => audit::run(&Audit {
+            path: &path,
+            format,
+            config: config.as_deref(),
+            base: None,
+            progress,
+        }),
         Command::Diff {
             path,
             base,
             format,
             config,
-        } => run_scan(&path, format, config.as_deref(), Some(&base)),
+            progress,
+        } => audit::run(&Audit {
+            path: &path,
+            format,
+            config: config.as_deref(),
+            base: Some(&base),
+            progress,
+        }),
+        Command::Watch {
+            path,
+            base,
+            interval,
+            config,
+        } => {
+            let every = Duration::from_secs(interval);
+            vigil::run(&path, &base, config.as_deref(), every)
+        }
         Command::Check {
             path,
             root,
@@ -161,7 +208,7 @@ fn run() -> ExitCode {
             max_lines,
         } => run_context(&path, root.as_deref(), format, max_lines),
         Command::Hook { agent, event } => run_hook(agent, event),
-        Command::Tokens { path } => dump_tokens(&path),
+        Command::Tokens { path } => tokens::dump_tokens(&path),
     }
 }
 
@@ -233,31 +280,6 @@ fn tool_failure(message: impl std::fmt::Display) -> ExitCode {
     ExitCode::from(EXIT_TOOL_FAILURE)
 }
 
-/// `base` es `None` para `scan` (todo el proyecto) y la revisión de referencia para `diff`.
-fn run_scan(path: &Path, format: Format, config: Option<&Path>, base: Option<&str>) -> ExitCode {
-    let config = match Config::discover_upward(path, config) {
-        Ok(config) => config.noticed(),
-        Err(err) => return tool_failure(err),
-    };
-    let result = match base {
-        Some(base) => diff(path, &config, base),
-        None => scan(path, &config),
-    };
-    let report = match result {
-        Ok(report) => report,
-        Err(err) => return tool_failure(err),
-    };
-    match render(&report, format) {
-        Ok(output) => emit(&output),
-        Err(code) => return code,
-    }
-    if report.has_blocking_issues() {
-        ExitCode::from(EXIT_BLOCKING)
-    } else {
-        ExitCode::SUCCESS
-    }
-}
-
 fn render(report: &Report, format: Format) -> Result<String, ExitCode> {
     match format {
         Format::Human => {
@@ -311,40 +333,5 @@ fn run_check(path: &Path, root: &Path, format: Format, config: Option<&Path>) ->
 fn enable_cache() {
     if let Some(dir) = cache::default_dir() {
         cache::enable(dir);
-    }
-}
-
-fn dump_tokens(path: &Path) -> ExitCode {
-    let source = match std::fs::read_to_string(path) {
-        Ok(source) => source,
-        Err(err) => return tool_failure(format!("no se pudo leer {}: {err}", path.display())),
-    };
-    let Some(language) = Language::from_path(path) else {
-        return tool_failure(format!("{}: extensión no soportada", path.display()));
-    };
-    let lexed = match lex_file(&source, language, path) {
-        Ok(lexed) => lexed,
-        Err(err) => return tool_failure(format!("{}: {err}", path.display())),
-    };
-    for token in &lexed.tokens {
-        let range = token.range;
-        emit(&format!(
-            "{}..{} {:?} {:?}",
-            range.start,
-            range.end,
-            token.kind,
-            token.text(&source)
-        ));
-    }
-    for error in &lexed.errors {
-        eprintln!(
-            "{}..{} error: {}",
-            error.range.start, error.range.end, error.kind
-        );
-    }
-    if lexed.errors.is_empty() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
     }
 }

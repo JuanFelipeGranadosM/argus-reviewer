@@ -37,8 +37,9 @@ Fase 1 terminada; Fase 2 (binder y ámbitos) en curso. Lo que funciona hoy:
 
 ```sh
 cargo install --path . --locked      # o cargo build --release; cargo build solo si release no enlaza
-argus scan [ruta] [--format human|agent] [--config ruta/.argus.toml]
-argus diff [ruta] [--base HEAD|main|<rev>] [--format human|agent] [--config ruta/.argus.toml]
+argus scan [ruta] [--format human|agent] [--config ruta/.argus.toml] [--progress auto|always|never]
+argus diff [ruta] [--base HEAD|main|<rev>] [--format human|agent] [--config ruta/.argus.toml] [--progress …]
+argus watch [ruta] [--base HEAD|main|<rev>] [--interval 1] [--config ruta/.argus.toml]
 argus check <ruta> [--root DIR] [--format human|agent] [--config ruta/.argus.toml] < propuesta
 argus contexto <ruta> [--root DIR] [--format human|agent] [--max-lines 60]
 ```
@@ -50,6 +51,15 @@ lo que git ignora ni las subcarpetas con su propio `.git` (worktrees, repositori
 trabajo, índice y archivos nuevos no ignorados) y lista los problemas que el cambio introduce o empeora: una
 función que ya era larga solo aparece si se alarga. Los que ya existían se cuentan en
 `summary.incremental.preexisting_issues`. Requiere `git` en el `PATH`.
+
+En una terminal, `scan` y `diff` muestran por stderr un panel con las etapas, el avance y los errores que van
+apareciendo, y al terminar un resumen por regla. La salida estándar no cambia. Con `--progress auto` (por
+defecto) no aparece con `--format agent`, en CI ni si stderr no es una terminal; `always` escribe entonces una
+línea por etapa y `never` lo apaga. `NO_COLOR` quita el color.
+
+`argus watch` se queda abierto y repite `diff` cada vez que se guarda, crea o borra un archivo, lo edite quien lo
+edite. El panel lista los problemas pendientes y la actividad: `+` nuevo, `!` empeora, `-` resuelto. Sin una
+terminal que lo admita escribe una línea por novedad en la salida estándar. Se cierra con Ctrl+C.
 
 `argus check` lee por la entrada estándar el contenido completo que tendría `<ruta>` (relativa a `--root`,
 por defecto `.`) y lo compara con el archivo del disco, o con uno vacío si aún no existe. Sigue el criterio
@@ -119,6 +129,11 @@ archivo tampoco cuenta los imports. Una receta para adoptarlo en un proyecto exi
 | `ARGUS-IDIOM-005` | `lambda-assignment` | sugerencia | Python: `nombre = lambda ...` en lugar de `def` (PEP 8) |
 | `ARGUS-STYLE-001` | `naming-inconsistency` | sugerencia | Función cuyo nombre no sigue la convención del archivo o la fijada en `[style]` |
 | `ARGUS-STYLE-002` | `accumulator-loop` | sugerencia | Bucle que solo llena una colección; trae escrita la comprensión o el `map`/`filter` equivalente (D16) |
+| `ARGUS-STYLE-003` | `boolean-return` | sugerencia | `if (c) return true; else return false;`; trae escrito el `return` con la condición (D23) |
+| `ARGUS-STYLE-004` | `nested-ifs` | sugerencia | Tres o más `if` anidados que se pueden invertir; trae escrita cada salida temprana (D23) |
+| `ARGUS-STYLE-005` | `dense-line` | sugerencia | Línea que junta demasiados pasos: un ternario dentro de otro, o más de dos sentencias, callbacks o bucles de comprensión (D23) |
+| `ARGUS-SOUP-002` | `echo-comment` | sugerencia | Comentario que solo repite la línea siguiente (D23) |
+| `ARGUS-SOUP-003` | `history-comment` | sugerencia | Comentario que cuenta cómo era antes el código (`Antes se copiaba…`, `Extracted from index.js`) en lugar de explicar el de ahora (D24) |
 | `ARGUS-DEAD-001` | `unused-import` | aviso | Import que nada lee (no en `__init__.py`, ni reexportado por otro archivo, ni con `# noqa`) |
 | `ARGUS-DEAD-002` | `unused-variable` | aviso | Declaración local que se escribe y nunca se lee (no desempaquetados ni nombres con `_`) |
 | `ARGUS-IMPORT-001` | `unresolved-import` | error | Import relativo que no lleva a ningún archivo |
@@ -188,3 +203,33 @@ de CPython y contra un corpus de paquetes npm fijados:
 ARGUS_JS_ROUNDTRIP_DIR=<carpeta> cargo test --test js_lexer_tests -- --ignored --nocapture
 node scripts/oracle_typescript.mjs <node_modules/typescript/lib/typescript.js> target/debug/argus <carpeta>
 ```
+
+### Publicar una versión
+
+Con `version` ya subida en `Cargo.toml`, una etiqueta `vX.Y.Z` lanza
+[`release.yml`](.github/workflows/release.yml): compila `argus.exe` en la CI con sus metadatos de versión, lo
+firma con SignPath si está configurado y deja un borrador de release para revisarlo y publicarlo a mano. La
+configuración que se carga en SignPath está en [`signpath.xml`](empaquetado/windows/signpath.xml).
+
+| En GitHub (Settings → Secrets and variables → Actions) | Valor |
+|---|---|
+| Variable `SIGNPATH_ORGANIZATION_ID` | ID de la organización; si falta, la versión sale sin firma |
+| Variable `SIGNPATH_PROJECT_SLUG` | Proyecto en SignPath |
+| Variable `SIGNPATH_POLICY_SLUG` | Política de firma |
+| Secreto `SIGNPATH_API_TOKEN` | Token de un usuario con permiso de envío |
+
+## Code signing policy
+
+> Estado: los binarios publicados todavía **no están firmados**; esta es la política que se aplicará cuando
+> SignPath Foundation acepte el proyecto.
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org)
+
+- Authors, reviewers and approvers: [JuanFelipeGranadosM](https://github.com/JuanFelipeGranadosM)
+- Privacy: This program will not transfer any information to other networked systems unless specifically
+  requested by the user or the person installing or operating it
+
+## Licencia
+
+[MIT](LICENSE)

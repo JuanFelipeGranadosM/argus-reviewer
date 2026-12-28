@@ -25,9 +25,10 @@ use crate::reporters::Diagnostic;
 /// Líneas máximas del mapa de contexto que se inyecta al empezar la sesión.
 pub const SESSION_MAP_LINES: usize = 40;
 
-const SESSION_RULES: [&str; 2] = [
+const SESSION_RULES: [&str; 3] = [
     "Argus revisa cada Write/Edit/MultiEdit antes de escribirlo: deniega la edición que introduce o empeora un problema bloqueante (presupuestos de archivo y función, código duplicado, errores de sintaxis...) y responde con la corrección «Haz:». Lo que el archivo ya tenía no bloquea. Los imports rotos no se revisan en cada escritura sino al terminar el turno (en un repositorio git), con todos los archivos ya escritos.",
     "Antes de crear una función, busca en las auxiliares exportadas del mapa y reutiliza la que exista: copiar el cuerpo de otra función se deniega (ARGUS-DUP-001).",
+    "Escribe código que una persona pueda leer en voz alta y explicar a otra: funciones con un nombre que diga qué hacen y una sola tarea; un paso por línea, con variables intermedias que nombren cada resultado; salidas tempranas en lugar de `if` anidados; nada de ternarios dentro de otros, varias sentencias en una línea ni cadenas de callbacks comprimidas. Comenta solo el porqué, nunca lo que la línea ya dice ni cómo era antes el código: eso va en el mensaje del commit.",
 ];
 
 /// Reglas entre archivos que la puerta no aplica edición a edición: el agente suele escribir el

@@ -4,6 +4,8 @@
 //! de la base ya tenía (la misma regla, sin empeorar), nunca algo nuevo: la excusa la decide
 //! [`super::split`] con los diagnósticos de la base, no la identidad.
 
+use std::cmp::Reverse;
+
 use super::entities::Entity;
 
 /// Para cada función de `new`, la de `base` que es su versión anterior, una a una: por el nombre con
@@ -11,7 +13,7 @@ use super::entities::Entity;
 /// [`crate::gate::lines::align`]); por el texto (movida dentro del archivo, sangrada, renombrada o
 /// anónima); por el nombre sin la clase (de método a función del módulo, o al revés); y, con el
 /// alineamiento, por la mayoría de sus líneas sin tocar o por el sitio que ocupa (una función
-/// reescrita en el lugar de otra).
+/// reescrita en el lugar de otra). Entre varias con el mismo nombre decide [`Pairs::homonyms`].
 pub(crate) fn correspond(
     base: &[Entity],
     new: &[Entity],
@@ -21,7 +23,9 @@ pub(crate) fn correspond(
         found: vec![None; new.len()],
         taken: vec![false; base.len()],
     };
-    pairs.by(new, base, |n, b| n.name.is_some() && n.name == b.name);
+    pairs.homonyms(new, base, alignment, |n, b| {
+        n.name.is_some() && n.name == b.name
+    });
     if let Some(alignment) = alignment {
         pairs.best(new, base, |n, b| {
             let kept = kept_lines(n, b, alignment);
@@ -29,7 +33,7 @@ pub(crate) fn correspond(
         });
     }
     pairs.by(new, base, |n, b| n.hash == b.hash);
-    pairs.by(new, base, |n, b| {
+    pairs.homonyms(new, base, alignment, |n, b| {
         n.simple().is_some() && n.simple() == b.simple()
     });
     if let Some(alignment) = alignment {
@@ -57,39 +61,76 @@ struct Pairs {
 }
 
 impl Pairs {
-    /// Empareja cada función nueva aún libre con la primera de la base libre que cumpla `same`.
-    fn by(&mut self, new: &[Entity], base: &[Entity], same: impl Fn(&Entity, &Entity) -> bool) {
-        self.best(new, base, |n, b| same(n, b).then_some(0));
+    /// Empareja las que cumplen `same`, un mismo nombre. Solo la clase cualifica el nombre, así que un
+    /// archivo puede tener muchas homónimas (el `handleSubmit` de cada componente, el `cell` de cada
+    /// columna): primero las del mismo texto o con la mayoría de sus líneas sin tocar, después las que
+    /// conservan alguna y, si no queda otra pista, en el orden del archivo.
+    fn homonyms(
+        &mut self,
+        new: &[Entity],
+        base: &[Entity],
+        alignment: Option<&[(u32, bool)]>,
+        same: impl Fn(&Entity, &Entity) -> bool,
+    ) {
+        let kept = |n: &Entity, b: &Entity| alignment.map_or(0, |a| kept_lines(n, b, a));
+        self.best(new, base, |n, b| {
+            let kept = same(n, b).then(|| kept(n, b))?;
+            (n.hash == b.hash || kept * 2 >= n.len()).then_some(kept)
+        });
+        self.best(new, base, |n, b| {
+            let kept = same(n, b).then(|| kept(n, b))?;
+            (kept > 0).then_some(kept)
+        });
+        self.by(new, base, same);
     }
 
-    /// Empareja cada función nueva aún libre con la función libre de la base de mayor `score`: a
-    /// igualdad, la más pequeña y después la primera.
+    /// Empareja las funciones libres que cumplan `same`, en el orden de los dos archivos.
+    fn by(&mut self, new: &[Entity], base: &[Entity], same: impl Fn(&Entity, &Entity) -> bool) {
+        self.assign(new, base, |n, b| same(n, b).then_some(()));
+    }
+
+    /// Empareja las funciones libres por `score`, de mayor a menor: a igualdad, con la más pequeña de
+    /// la base.
     fn best(
         &mut self,
         new: &[Entity],
         base: &[Entity],
         score: impl Fn(&Entity, &Entity) -> Option<u32>,
     ) {
-        for (at, function) in new.iter().enumerate() {
-            if self.found.get(at).copied().flatten().is_some() {
+        self.assign(new, base, |n, b| score(n, b).map(|s| (s, Reverse(b.len()))));
+    }
+
+    /// Reparte las parejas de mayor a menor `rank` entre todas las funciones libres, no función a
+    /// función: así ninguna se queda con la que corresponde mejor a otra posterior.
+    fn assign<R: Ord>(
+        &mut self,
+        new: &[Entity],
+        base: &[Entity],
+        rank: impl Fn(&Entity, &Entity) -> Option<R>,
+    ) {
+        let mut ranked: Vec<(Reverse<R>, usize, usize)> = Vec::new();
+        for (at, function) in new.iter().enumerate().filter(|&(at, _)| self.free(at)) {
+            let options = base.iter().enumerate().filter(|&(j, _)| self.unused(j));
+            ranked.extend(options.filter_map(|(j, b)| Some((Reverse(rank(function, b)?), at, j))));
+        }
+        ranked.sort();
+        for (_, at, j) in ranked {
+            if !self.free(at) || !self.unused(j) {
                 continue;
             }
-            let chosen = base
-                .iter()
-                .enumerate()
-                .filter(|(j, _)| !self.taken.get(*j).copied().unwrap_or(true))
-                .filter_map(|(j, b)| score(function, b).map(|s| (s, b.len(), j)))
-                .max_by_key(|&(s, len, j)| (s, std::cmp::Reverse(len), std::cmp::Reverse(j)))
-                .map(|(_, _, j)| j);
-            if let Some(j) = chosen {
-                if let Some(slot) = self.found.get_mut(at) {
-                    *slot = Some(j);
-                }
-                if let Some(taken) = self.taken.get_mut(j) {
-                    *taken = true;
-                }
+            if let (Some(slot), Some(taken)) = (self.found.get_mut(at), self.taken.get_mut(j)) {
+                *slot = Some(j);
+                *taken = true;
             }
         }
+    }
+
+    fn free(&self, at: usize) -> bool {
+        self.found.get(at).is_some_and(Option::is_none)
+    }
+
+    fn unused(&self, at: usize) -> bool {
+        self.taken.get(at).is_some_and(|taken| !taken)
     }
 }
 

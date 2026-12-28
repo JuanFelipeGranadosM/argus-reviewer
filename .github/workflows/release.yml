@@ -1,0 +1,132 @@
+name: Release
+
+# En un PR que toca el empaquetado solo se compila y se comprueban los metadatos.
+# Una etiqueta vX.Y.Z además firma (si SignPath está configurado) y crea un borrador de release.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - empaquetado/windows/**
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - id: version
+        name: Versión de Cargo.toml
+        run: |
+          $meta = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
+          $version = $meta.packages[0].version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "La etiqueta $env:GITHUB_REF_NAME no coincide con la versión $version de Cargo.toml"
+          }
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Versión no admitida: $version" }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Recurso de versión
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force target/empaquetado | Out-Null
+          $num = ($env:VERSION -replace '\.', ',') + ',0'
+          @("#define ARGUS_VERSION_NUM $num", "#define ARGUS_VERSION_STR `"$env:VERSION`"") |
+            Set-Content -Encoding ascii target/empaquetado/version.h
+          $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\rc.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+          if (-not $rc) { throw 'No se encontró rc.exe en el SDK de Windows' }
+          & $rc.FullName /nologo /i target/empaquetado /fo target/empaquetado/argus.res empaquetado/windows/argus.rc
+          if ($LASTEXITCODE -ne 0) { throw 'rc.exe falló' }
+      - name: Compilar
+        run: |
+          $res = (Resolve-Path target/empaquetado/argus.res).Path
+          cargo rustc --release --locked --bin argus -- -C "link-arg=$res"
+      - name: Comprobar metadatos
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $info = (Get-Item target/release/argus.exe).VersionInfo
+          $info | Format-List ProductName, ProductVersion, FileVersion, CompanyName
+          if ($info.ProductName -ne 'argus-reviewer') { throw "ProductName: $($info.ProductName)" }
+          if ($info.ProductVersion -ne $env:VERSION) { throw "ProductVersion: $($info.ProductVersion)" }
+          ./target/release/argus.exe --version
+      - id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: argus-sin-firma
+          path: target/release/argus.exe
+          if-no-files-found: error
+
+  sign:
+    needs: build
+    if: github.event_name == 'push' && vars.SIGNPATH_ORGANIZATION_ID != ''
+    runs-on: windows-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      # v3.2, fijada por commit: este paso recibe el token de firma.
+      - uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          github-artifact-id: ${{ needs.build.outputs.artifact-id }}
+          # La aprobación es manual: se esperan hasta 3 horas.
+          wait-for-completion-timeout-in-seconds: "10800"
+          output-artifact-directory: firmado
+          parameters: |
+            version: ${{ toJSON(needs.build.outputs.version) }}
+      - name: Comprobar la firma
+        run: |
+          $sig = Get-AuthenticodeSignature firmado/argus.exe
+          $sig | Format-List Status, StatusMessage, SignerCertificate
+          if ($sig.Status -ne 'Valid') { throw "Firma no válida: $($sig.Status)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: argus-firmado
+          path: firmado/argus.exe
+          if-no-files-found: error
+
+  publish:
+    needs: [build, sign]
+    # Sin SignPath configurado se publica sin firma; si la firma falla, no se publica nada.
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.build.result == 'success'
+      && (needs.sign.result == 'success' || needs.sign.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.build.outputs.version }}
+      FIRMA: ${{ needs.sign.result == 'success' && 'firmado' || 'sin-firma' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: argus-${{ env.FIRMA }}
+          path: paquete
+      - name: Crear el borrador de release
+        run: |
+          cp LICENSE paquete/
+          zip_name="argus-v$VERSION-windows-x64.zip"
+          if [ "$FIRMA" = sin-firma ]; then zip_name="argus-v$VERSION-windows-x64-sin-firma.zip"; fi
+          (cd paquete && zip "../$zip_name" argus.exe LICENSE)
+          sha256sum "$zip_name" > "$zip_name.sha256"
+          {
+            echo "Binario de Windows: **$FIRMA**."
+            echo
+            echo "[Code signing policy]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY#code-signing-policy)"
+          } > notas.md
+          gh release create "$GITHUB_REF_NAME" "$zip_name" "$zip_name.sha256" \
+            --draft --verify-tag --title "argus $VERSION" --notes-file notas.md

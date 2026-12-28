@@ -456,3 +456,16 @@ fn corpus() {
         println!("  {} {}", d.file, instruction(d));
     }
 }
+
+#[test]
+fn line_endings_do_not_change_the_fingerprints() {
+    let source = "const TPL = `uno\ndos`;\n\nexport function pinta(filas) {\n  const salida = [];\n  for (const fila of filas) {\n    if (fila.activa) {\n      salida.push(`<li>\n        ${fila.nombre}\n      </li>`);\n    }\n  }\n  return salida.join(TPL);\n}\n";
+    let units = |text: &str| {
+        clones::source_units(text, Path::new("a.js"), "a.js", Language::JavaScript)
+            .iter()
+            .map(|u| (u.hash, u.shape, u.body, u.exact, u.context))
+            .collect::<Vec<_>>()
+    };
+    assert!(!units(source).is_empty());
+    assert_eq!(units(source), units(&source.replace('\n', "\r\n")));
+}

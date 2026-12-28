@@ -344,13 +344,14 @@ fn session_start_injects_the_project_map_and_the_rules() {
     assert_eq!(output["hookEventName"], "SessionStart");
     let context = output["additionalContext"].as_str().unwrap();
     let lines: Vec<&str> = context.lines().collect();
-    assert!(lines.len() <= 42, "{context}");
+    assert!(lines.len() <= 43, "{context}");
     assert!(lines[0].starts_with("proyecto "), "{context}");
     assert!(context.contains("pkg/m00.py:1 f0(a)"), "{context}");
     assert!(context.contains("omitidos"), "{context}");
-    let rules = &lines[lines.len() - 2..];
+    let rules = &lines[lines.len() - 3..];
     assert!(rules[0].contains("Write/Edit/MultiEdit"), "{context}");
     assert!(rules[1].contains("reutiliza"), "{context}");
+    assert!(rules[2].contains("un paso por línea"), "{context}");
 }
 
 #[test]

@@ -183,3 +183,122 @@ fn outside_a_repository_is_a_tool_failure() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
 }
+
+/// Un módulo largo con un callback anónimo de `branches` ramas tras `before` constantes.
+fn router(before: usize, branches: usize) -> String {
+    let constants = |prefix: &str, count: usize| -> String {
+        (0..count)
+            .map(|i| format!("const {prefix}{i} = {i};\n"))
+            .collect()
+    };
+    let body: String = (0..branches)
+        .map(|i| format!("  if (req.q{i}) {{ total += {i}; }}\n"))
+        .collect();
+    format!(
+        "{}router.get('/a', (req, res) => {{\n  let total = 0;\n{body}  res.json(total);\n}});\n{}",
+        constants("a", before),
+        constants("z", 600)
+    )
+}
+
+/// Con `core.autocrlf` la base sale de git en LF y el árbol de trabajo está en CRLF (así queda un
+/// `git worktree add` en Windows): la función anónima movida y recortada sigue siendo la de la base.
+#[test]
+fn crlf_working_copy_pairs_anonymous_functions_with_an_lf_base() {
+    let root = repo("diff_crlf");
+    git(&root, &["config", "core.autocrlf", "true"]);
+    write(&root, "src/router.js", &router(5, 70));
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "router"]);
+    for ending in ["\r\n", "\n"] {
+        write(
+            &root,
+            "src/router.js",
+            &router(20, 55).replace('\n', ending),
+        );
+        let (code, json) = argus_diff(&root, &[]);
+        assert_eq!(code, Some(0), "{ending:?}: {json}");
+        assert_eq!(json["summary"]["incremental"]["preexisting_issues"], 2);
+    }
+    write(
+        &root,
+        "src/router.js",
+        &router(20, 75).replace('\n', "\r\n"),
+    );
+    let (code, json) = argus_diff(&root, &[]);
+    assert_eq!(code, Some(1), "empeorar sigue bloqueando: {json}");
+}
+
+/// Un componente con un manejador local `enviar` de `lines` sentencias: varios en un archivo comparten
+/// el nombre completo, porque solo la clase lo cualifica.
+fn form(component: &str, lines: usize) -> String {
+    let body: String = (0..lines)
+        .map(|i| format!("    guardar('{component}', {i});\n"))
+        .collect();
+    format!("export function {component}() {{\n  const enviar = () => {{\n{body}  }};\n  return enviar;\n}}\n")
+}
+
+fn commit(root: &Path, path: &str, text: &str) {
+    write(root, path, text);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "caso"]);
+}
+
+/// `handleSubmit` de `MachineryModals.jsx` en JFLEETPRO: dos manejadores homónimos y una edición ajena.
+#[test]
+fn homonymous_functions_keep_their_own_problems() {
+    let root = repo("diff_homonyms");
+    let base = format!(
+        "export const a = 1;\n{}{}",
+        form("Alta", 70),
+        form("Baja", 5)
+    );
+    commit(&root, "src/modales.js", &base);
+    write(
+        &root,
+        "src/modales.js",
+        &base.replace("const a = 1;", "const a = 2;"),
+    );
+    let (code, json) = argus_diff(&root, &[]);
+    assert_eq!(code, Some(0), "{json}");
+    assert_eq!(json["summary"]["incremental"]["preexisting_issues"], 1);
+
+    let inserted = format!("{}{base}", form("Nueva", 3));
+    write(&root, "src/modales.js", &inserted);
+    let (code, json) = argus_diff(&root, &[]);
+    assert_eq!(code, Some(0), "una homónima nueva delante: {json}");
+
+    let grown = format!(
+        "export const a = 1;\n{}{}",
+        form("Alta", 70),
+        form("Baja", 65)
+    );
+    write(&root, "src/modales.js", &grown);
+    let (code, json) = argus_diff(&root, &[]);
+    assert_eq!(code, Some(1), "la otra homónima sí empeora: {json}");
+    assert_eq!(json["diagnostics"].as_array().unwrap().len(), 1, "{json}");
+}
+
+/// `AssignmentsTable.jsx` en JFLEETPRO: columnas con un método `cell` cada una, dos de ellas iguales.
+#[test]
+fn old_clones_between_homonymous_methods_stay_old() {
+    let root = repo("diff_homonym_clones");
+    let copied = "  {\n    cell: (info) => {\n      const fila = info.row.original;\n      \
+                  const nombre = fila.nombre || fila.alias || 'sin nombre';\n      \
+                  const estado = fila.activo ? 'activo' : 'inactivo';\n      \
+                  return render(nombre, estado, fila.id, info.column.id);\n    },\n  },\n";
+    let small = "  {\n    cell: (info) => {\n      return info.id;\n    },\n  },\n";
+    let base = format!(
+        "export const clase = 'a';\nexport const columnas = [\n{copied}{copied}{small}];\n"
+    );
+    commit(&root, "src/tabla.js", &base);
+    write(&root, "src/tabla.js", &base.replace("'a'", "'b'"));
+    let (code, json) = argus_diff(&root, &[]);
+    assert_eq!(code, Some(0), "{json}");
+    assert_eq!(json["summary"]["incremental"]["preexisting_issues"], 1);
+
+    let third = base.replace("];", &format!("{copied}];"));
+    write(&root, "src/tabla.js", &third);
+    let (code, json) = argus_diff(&root, &[]);
+    assert_eq!(code, Some(1), "una tercera copia es nueva: {json}");
+}

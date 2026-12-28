@@ -725,3 +725,114 @@ instrucciones de DUP-001 según dónde está el original.
 Efecto en los corpus frente a la primera tanda: GO-SUPPLY pasa de 401 a 405 bloqueantes, GO-Asset de
 209 a 212 y la stdlib de 1563 a 1364. Todo lo nuevo es BLOAT-001/002 en el límite. Nueve DUP-001 de
 GO-SUPPLY piden ahora exportar el original.
+
+### Funciones homónimas en un mismo archivo
+
+Solo la clase cualifica el nombre de una función, así que un archivo puede tener muchas homónimas: el
+`handleSubmit` de cada componente o el `cell` de cada columna. La identidad de la ronda 6 emparejaba cada una
+con la homónima más pequeña de la base, y al tocar cualquier otra línea sus problemas previos salían como
+nuevos (BLOAT-002/004 y, con las parejas cambiadas, DUP-001).
+
+- **Entre homónimas decide el contenido**: primero el mismo texto o la mayoría de las líneas sin tocar,
+  después alguna línea conservada y, sin otra pista, el orden en el archivo (`Pairs::homonyms`).
+- **Reparto global**: las parejas se asignan de mayor a menor puntuación entre todas las funciones, no
+  función a función, para que una no se quede con la que corresponde mejor a otra posterior.
+
+La excusa no cambia: sigue exigiendo la misma regla con una métrica igual o mayor en la función de la base. En
+JFLEETPRO, tres rangos de commits pasan de 3, 6 y 12 problemas nuevos a 0, 1 y 7, sin ninguno añadido.
+
+## D20 — Binarios de Windows compilados en la CI y firmados con SignPath
+Smart App Control bloquea ejecutables sin firma ni reputación, y el veredicto va por archivo: una copia
+idéntica de un `argus.exe` que funciona puede quedar bloqueada. Firmar el binario que se distribuye es la salida
+compatible con esa protección. No resuelve la compilación local (`rustc`, `rustfmt` y los tests siguen sin firma).
+
+- **Sin crates ni `build.rs`.** Los metadatos de versión que exige SignPath salen de
+  `empaquetado/windows/argus.rc`, compilado con el `rc.exe` del SDK solo en `release.yml` y enlazado con
+  `cargo rustc -- -C link-arg`. La compilación normal no cambia.
+- **Una sola fuente de versión.** La etiqueta, el recurso y la política de SignPath usan la de `Cargo.toml`; si
+  la etiqueta no coincide, la release falla.
+- **Firma opcional, nunca a medias.** Sin `SIGNPATH_ORGANIZATION_ID` sale un zip marcado `sin-firma`; si la
+  firma está configurada y falla, no se publica nada. La release se crea siempre como borrador.
+- **Acción fijada por commit.** El paso que recibe el token de firma no sigue una etiqueta móvil.
+
+## D21 — Consola de progreso en stderr
+`scan` y `diff` tardan varios segundos en un proyecto grande y no decían nada hasta el final.
+
+- **El análisis no dibuja.** Solo actualiza contadores (`progress::Progress`); un hilo aparte los lee cada 100 ms
+  (`console::Live`). El informe y su orden no dependen de que alguien mire.
+- **Solo stderr.** stdout, y con él el JSON del contrato, es idéntico byte a byte con cualquier `--progress`.
+  Los hooks y `check` no muestran progreso.
+- **Tres modos sin crates nuevas**: panel ANSI, una línea reescrita con `\r` si la terminal de Windows no se
+  identifica (activar ANSI allí exige `unsafe`) y una línea por etapa si no hay terminal.
+- **Dibujo en ASCII**, para que quede alineado con cualquier tipografía. Una auditoría de menos de 250 ms no llega
+  a dibujar el panel: solo parpadearía.
+
+## D22 — `argus watch`: el `diff` en tiempo real
+La puerta solo ve lo que escribe el agente. Lo que edita una persona no lo revisaba nadie hasta lanzar un comando.
+
+- **Repite `argus diff`**, sin reglas ni criterio propios: lo que muestra es lo mismo que diría el comando.
+- **Sondeo de fechas, sin crates ni git.** Arrancar git en cada vuelta cuesta unos 450 ms en Windows. Se miran la
+  fecha y el tamaño de los archivos, las carpetas, el `.argus.toml` y el `HEAD`. Cada 15 vueltas se recorre todo,
+  porque un archivo en una carpeta que no tenía código no cambia ninguna fecha conocida.
+- **Un commit no resuelve problemas.** Si cambia la base, lo que desaparece ya no está pendiente, pero no se anuncia
+  como resuelto.
+- **Un fallo no lo cierra**, salvo en la primera revisión: puede ser un `.argus.toml` a medio escribir.
+- **Usa la caché de clones** en disco, como la puerta.
+
+## D23 — Código que una persona pueda explicar
+Quien usa un agente tiene que exponer y defender después lo que el agente escribió. El código que cumple
+los presupuestos puede seguir siendo difícil de explicar: `if` en pirámide, atajos comprimidos en una línea
+y comentarios que repiten el código. Cuatro sugerencias lo señalan, todas sobre el CST (D17) y solo en
+archivos sin errores de sintaxis:
+- `ARGUS-STYLE-003`: un `if` que solo elige entre `true` y `false`. La sustitución conserva el valor: si la
+  condición puede no ser booleana, la envuelve en `Boolean(...)` o `bool(...)`. En Python una comparación se
+  da por booleana. Se calla con comentarios dentro, si no cabe en una línea y en el último `if` de una serie
+  de salidas tempranas, que sigue el patrón de los anteriores.
+- `ARGUS-STYLE-004`: tres o más `if` anidados. Un nivel cuenta solo si invertirlo no cambia nada: su `else`
+  es una única salida, o no tiene `else` y nada se ejecuta después en la función o en la vuelta del bucle.
+  `a < b` se niega como `!(a < b)`, no como `a >= b`, por `NaN`.
+- `ARGUS-STYLE-005`: líneas que juntan demasiados pasos. Solo cuenta lo que comparte línea: el mismo
+  ternario anidado repartido en varias se lee paso a paso.
+- `ARGUS-SOUP-002`: empieza por un verbo que la línea ya expresa y todas sus demás palabras están en ella.
+  Una palabra de más lo salva. `SOUP-001` mide la proporción del archivo; esta señala cada comentario.
+
+No hay regla contra nombres genéricos (`data`, `item`): a menudo son correctos. Tampoco se ha retirado
+`STYLE-002`: lo que propone tiene como mucho dos callbacks; quien prefiera el bucle la apaga en `[rules]`.
+
+Las sugerencias no llegan al agente por la puerta, que solo habla de lo que bloquea. Por eso el hook
+`session` le pide escribir así desde el principio, y un proyecto puede exigirlo con
+`"ARGUS-STYLE-005" = "error"`: la deuda previa no bloquea (D14).
+
+Validación (sitios marcados):
+
+| Código | Archivos | STYLE-003 | STYLE-004 | STYLE-005 | SOUP-002 |
+|---|---|---|---|---|---|
+| Stdlib de CPython 3.14 | 719 | 12 | 7 | 10 | 20 |
+| ESLint, Express y PostCSS (`lib`) | 446 | 7 | 5 | 0 | 11 |
+| Ghost 3.40 (`core`, 2020) | 794 | 6 | 2 | 2 | 9 |
+| proshop_mern (2020) | 61 | 0 | 0 | 0 | 0 |
+| JFLEETPRO | 2181 | 1 | 4 | 1126 | 24 |
+| GO-Asset | 323 | 0 | 0 | 925 | 0 |
+
+Líneas densas por cada mil líneas de código: proshop_mern 0; Ghost 0,04; JFLEETPRO 2,4; GO-Asset 24,4.
+
+## D24 — La historia del código va en el commit
+Un comentario que cuenta cómo era antes el código obliga a explicar dos versiones: la que se lee y otra que
+ya no existe. `ARGUS-SOUP-003` (sugerencia) lo señala. No pide borrar el comentario entero: pide dejar lo que
+explica el código de ahora y, si el pasado encierra una advertencia, escribirla en presente («No hacer X:
+provoca Y»), porque esa advertencia sí ayuda a quien venga después.
+
+Solo se marcan frases sin otra lectura:
+- «Antes» o «que antes» seguido de un verbo en pasado. `Antes de guardar` y `Antes se valida` son orden de
+  ejecución, no historia.
+- «Se quitó», «Se eliminó», «Se corrigió»... al empezar una frase.
+- Un traslado con su ruta: `Extraído de routes/variables.js`, `moved to src/index.css`.
+- En inglés, `this used to` y `Previously,`.
+
+Quedan fuera a propósito «ya no», «no longer» y «se movió» (también describen lo que pasa al ejecutar) y las
+decisiones con autor y fecha, como `(usuario, 2026-11-27: ...)`: dan el motivo del código. Tampoco se leen
+las docstrings de Python.
+
+Validación (frases marcadas): stdlib de CPython 7 en 719 archivos; ESLint, Express y PostCSS 1 en 446;
+Ghost 1 en 794; GO-Asset 3 en 323; JFLEETPRO 328 en 2181. Leídas en contexto 45 al azar de JFLEETPRO y
+todas las de CPython y GO-Asset, todas cuentan historia.

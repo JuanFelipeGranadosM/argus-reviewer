@@ -6,7 +6,10 @@ mod bloat;
 mod comments;
 mod dead;
 mod dup;
+mod echo;
+mod flow;
 mod functions;
+mod history;
 mod idioms;
 mod imports;
 mod measure;
@@ -53,6 +56,8 @@ const CATALOG: &[Rule] = &[
     functions::TOO_MANY_PARAMETERS,
     functions::HIGH_COMPLEXITY,
     comments::COMMENT_SOUP,
+    echo::ECHO_COMMENT,
+    history::HISTORY_COMMENT,
     typing_gaps::BARE_SUPPRESSION,
     typing::EXPLICIT_ANY,
     typing::MISSING_ANNOTATIONS,
@@ -65,6 +70,9 @@ const CATALOG: &[Rule] = &[
     idioms::LAMBDA_ASSIGNMENT,
     naming::NAMING_INCONSISTENCY,
     accumulators::ACCUMULATOR_LOOP,
+    flow::BOOLEAN_RETURN,
+    flow::NESTED_IFS,
+    flow::DENSE_LINE,
     dead::UNUSED_IMPORT,
     dead::UNUSED_VARIABLE,
     imports::UNRESOLVED_IMPORT,
@@ -316,6 +324,8 @@ pub fn check(ctx: &FileContext) -> Vec<Diagnostic> {
     let mut out = syntax::errors(ctx);
     bloat::check(ctx, &mut out);
     comments::check(ctx, &mut out);
+    echo::check(ctx, &mut out);
+    history::check(ctx, &mut out);
     typing_gaps::check(ctx, &mut out);
     functions::check(ctx, &mut out);
     typing::check(ctx, &mut out);
@@ -323,6 +333,7 @@ pub fn check(ctx: &FileContext) -> Vec<Diagnostic> {
     idioms::check(ctx, &mut out);
     naming::check(ctx, &mut out);
     accumulators::check(ctx, &mut out);
+    flow::check(ctx, &mut out);
     dead::check(ctx, &mut out);
     imports::check(ctx, &mut out);
     dup::check(ctx, &mut out);

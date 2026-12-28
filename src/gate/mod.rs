@@ -28,6 +28,7 @@ use crate::arena::Language;
 use crate::clones::CloneIndex;
 use crate::config::Config;
 use crate::modules::ModuleIndex;
+use crate::progress::Progress;
 use crate::reporters::{Diagnostic, GateSummary, Report};
 use crate::rules;
 use crate::scan::baseline::{self, Nowhere, Version};
@@ -171,7 +172,7 @@ fn evaluate(
     };
     let mut project = Project {
         modules: ModuleIndex::new(scan::python_files(&files)),
-        clones: scan::index_clones(limits.root, &files, config),
+        clones: scan::index_clones(limits.root, &files, config, &Progress::default()),
     };
     let mut shared = Shared::default();
     let mut history = in_repo.as_ref().map(|in_repo| History {
